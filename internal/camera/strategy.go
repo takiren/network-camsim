@@ -16,6 +16,14 @@ import (
 type Strategy interface {
 	// Attach makes cam reachable (allocating whatever it needs, such as a
 	// path, an address or a server) and returns a handle to undo it.
+	//
+	// Clients may reach the camera's RTSP and HTTP services before Attach
+	// returns, that is while the camera is still StateStarting and before
+	// Camera.Endpoint reports anything. Whatever those services consult on
+	// the Camera (configuration, source, snapshot, and later the fault
+	// state of #12) must therefore be set up before Attach is called, and
+	// Strategies must build the endpoint from their own data rather than
+	// from Camera.Endpoint.
 	Attach(cam *Camera) (Attachment, error)
 	// Close releases the resources shared by all cameras. The Manager calls
 	// it after every camera has been detached.
@@ -54,15 +62,6 @@ type Endpoint struct {
 	// SnapshotPath is the path of the JPEG snapshot, e.g.
 	// "/entrance/snapshot.jpg", or "" when the camera has none.
 	SnapshotPath string
-}
-
-// DeviceServiceURL returns the ONVIF device service URL (see HTTPURL for
-// requestHost), or "" when the camera has no ONVIF services.
-func (e Endpoint) DeviceServiceURL(requestHost string) string {
-	if e.HTTPPort == 0 {
-		return ""
-	}
-	return e.HTTPURL(requestHost, e.ONVIFPath+deviceServicePath)
 }
 
 // RTSPURL returns the RTSP URL of the camera. fallbackHost is used when

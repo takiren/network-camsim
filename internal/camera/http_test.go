@@ -170,8 +170,8 @@ func TestONVIFStreamURIToRTP(t *testing.T) {
 	}
 	httpBase := "http://" + ps.HTTPAddr().String()
 	ep := c.Endpoint()
-	if got, want := ep.DeviceServiceURL(ps.HTTPAddr().String()), httpBase+"/onvif/entrance/device_service"; got != want {
-		t.Errorf("DeviceServiceURL = %q, want %q", got, want)
+	if ep.HTTPPort != ps.HTTPAddr().(*net.TCPAddr).Port || ep.ONVIFPath != "/onvif/entrance" || ep.SnapshotPath != "/entrance/snapshot.jpg" {
+		t.Errorf("endpoint = %+v", ep)
 	}
 
 	// GetCapabilities is PRE_AUTH; its XAddrs come from the Host header.
@@ -409,7 +409,7 @@ func TestHTTPDisabled(t *testing.T) {
 	if ps.HTTPAddr() != nil {
 		t.Error("HTTPAddr is set without HTTPAddress")
 	}
-	if ep := c.Endpoint(); ep.HTTPPort != 0 || ep.ONVIFPath != "" || ep.SnapshotPath != "" || ep.DeviceServiceURL("h") != "" {
+	if ep := c.Endpoint(); ep.HTTPPort != 0 || ep.ONVIFPath != "" || ep.SnapshotPath != "" {
 		t.Errorf("endpoint = %+v", ep)
 	}
 }
