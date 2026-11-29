@@ -130,6 +130,86 @@ onvif:
 	}
 }
 
+// TestParseDecodesOntoDefaults pins the goccy/go-yaml behavior Parse relies
+// on: decoding onto a pre-filled Config keeps the defaults of omitted nested
+// fields, replaces slices as a whole, and leaves sections that are null or
+// empty untouched.
+func TestParseDecodesOntoDefaults(t *testing.T) {
+	tests := []struct {
+		name   string
+		doc    string
+		mutate func(c *Config) // expected changes relative to the defaults
+	}{
+		{"nested field keeps siblings", "network:\n  path:\n    rtsp_port: 1554\n", func(c *Config) {
+			c.Network.Path.RTSPPort = 1554
+		}},
+		{"deeper nesting keeps other sections", "network:\n  ip:\n    pool: 10.9.0.0/24\n", func(c *Config) {
+			c.Network.IP.Pool = "10.9.0.0/24"
+		}},
+		{"slice replaced as a whole", "rtsp: {transports: [udp]}\n", func(c *Config) {
+			c.RTSP.Transports = []string{"udp"}
+		}},
+		{"null section", "network:\nrtsp: null\n", func(*Config) {}},
+		{"empty mapping section", "onvif: {}\n", func(*Config) {}},
+		{"null nested section", "network:\n  ip:\n", func(*Config) {}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Parse([]byte(base + tt.doc))
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+			want := defaultConfig()
+			tt.mutate(&want)
+			if cfg.API != want.API || cfg.ONVIF != want.ONVIF ||
+				!reflect.DeepEqual(cfg.Network, want.Network) || !reflect.DeepEqual(cfg.RTSP, want.RTSP) {
+				t.Errorf("got api=%+v network=%+v rtsp=%+v onvif=%+v\nwant api=%+v network=%+v rtsp=%+v onvif=%+v",
+					cfg.API, cfg.Network, cfg.RTSP, cfg.ONVIF, want.API, want.Network, want.RTSP, want.ONVIF)
+			}
+		})
+	}
+}
+
+func TestParseEmptyDocumentUsesDefaults(t *testing.T) {
+	for _, doc := range []string{"", "# only a comment\n"} {
+		_, err := Parse([]byte(doc))
+		if err == nil {
+			t.Fatalf("Parse(%q) error = nil, want version error", doc)
+		}
+		// Only the missing version must be reported, not zeroed ports etc.
+		if got, want := err.Error(), "invalid config: version: must be 1, got 0"; got != want {
+			t.Errorf("Parse(%q) error = %q, want %q", doc, got, want)
+		}
+	}
+}
+
+func TestParseExplicitZeroValues(t *testing.T) {
+	tests := []struct {
+		name string
+		doc  string
+		want string // empty: valid
+	}{
+		{"udp_rtp_port 0", "rtsp: {udp_rtp_port: 0}\n", "rtsp.udp_rtp_port: must be between 1 and 65534 (RTCP uses +1), got 0"},
+		{"rtsp port 0", "rtsp: {port: 0}\n", "rtsp.port: must be between 1 and 65535, got 0"},
+		{"onvif_port 0", "network: {path: {onvif_port: 0}}\n", "network.path.onvif_port: must be between 1 and 65535, got 0"},
+		{"prefix_len 0", "network: {mode: ip, ip: {prefix_len: 0}}\n", "network.ip.prefix_len: must be between 1 and 32, got 0"},
+		{"empty mode", "network: {mode: \"\"}\n", `network.mode: must be one of ip, path, port; got ""`},
+		{"empty pool", "network: {mode: ip, ip: {pool: \"\"}}\n", "network.ip.pool"},
+		{"empty interface", "network: {mode: ip, ip: {interface: \"\"}}\n", "network.ip.interface: must not be empty"},
+		{"empty api listen", "api: {listen: \"\"}\n", "api.listen"},
+		{"zero tolerance is allowed", "onvif: {auth_time_tolerance: 0s}\n", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Parse([]byte(base + tt.doc))
+			checkErr(t, err, tt.want)
+			if tt.want == "" && cfg.ONVIF.AuthTimeTolerance != 0 {
+				t.Errorf("auth_time_tolerance = %v, want 0", cfg.ONVIF.AuthTimeTolerance)
+			}
+		})
+	}
+}
+
 func TestLoadResolvesRelativePaths(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "camsim.yaml")

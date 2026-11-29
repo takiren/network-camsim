@@ -38,7 +38,8 @@ const (
 )
 
 // Config is the whole configuration file. After Parse or Load, every omitted
-// global setting holds its default value. Camera-level settings are kept as
+// global setting holds its default value; values written explicitly, even 0
+// or "", are kept and validated as written. Camera-level settings are kept as
 // written; use ResolveCameras or ResolveCamera to obtain merged cameras.
 type Config struct {
 	Version  int               `yaml:"version"`
@@ -106,7 +107,7 @@ type ONVIF struct {
 	// Discovery enables WS-Discovery.
 	Discovery bool `yaml:"discovery"`
 	// AuthTimeTolerance is the accepted clock skew of WS-Security Created
-	// timestamps. Default 5m.
+	// timestamps. Default 5m; 0 accepts no skew at all.
 	AuthTimeTolerance time.Duration `yaml:"auth_time_tolerance"`
 }
 
@@ -173,18 +174,44 @@ func Load(path string) (*Config, error) {
 }
 
 func parse(data []byte, dir string) (*Config, error) {
-	var cfg Config
+	// Decode onto a Config pre-filled with the defaults, so omitted fields
+	// keep their default while explicitly written values (including 0 or "")
+	// are kept as written and then validated.
+	cfg := defaultConfig()
 	if err := yaml.UnmarshalWithOptions(data, &cfg, yaml.DisallowUnknownField()); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	if isEmptyDocument(data) {
+		// goccy/go-yaml zeroes the target for an empty (or null) document.
+		cfg = defaultConfig()
 	}
 	if dir != "" {
 		cfg.resolvePaths(dir)
 	}
-	cfg.applyDefaults()
+	cfg.fillSourceDefaults()
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 	return &cfg, nil
+}
+
+// defaultConfig returns a Config holding the default of every global setting.
+func defaultConfig() Config {
+	return Config{
+		API: API{Listen: "0.0.0.0:9000"},
+		Network: Network{
+			Mode: ModePath,
+			IP:   IPNetwork{Interface: "eth0", Pool: "172.30.1.0/24", PrefixLen: 16},
+			Path: PathNetwork{ListenHost: "0.0.0.0", RTSPPort: 8554, ONVIFPort: 8080},
+		},
+		RTSP:  RTSP{Port: 554, UDPRTPPort: 8000, Transports: []string{TransportTCP, TransportUDP}},
+		ONVIF: ONVIF{Port: 80, AuthTimeTolerance: 5 * time.Minute},
+	}
+}
+
+func isEmptyDocument(data []byte) bool {
+	var v any
+	return yaml.Unmarshal(data, &v) == nil && v == nil
 }
 
 func (c *Config) resolvePaths(dir string) {
@@ -201,34 +228,8 @@ func (c *Config) resolvePaths(dir string) {
 	}
 }
 
-func (c *Config) applyDefaults() {
-	setStr := func(p *string, v string) {
-		if *p == "" {
-			*p = v
-		}
-	}
-	setInt := func(p *int, v int) {
-		if *p == 0 {
-			*p = v
-		}
-	}
-	setStr(&c.API.Listen, "0.0.0.0:9000")
-	setStr(&c.Network.Mode, ModePath)
-	setStr(&c.Network.IP.Interface, "eth0")
-	setStr(&c.Network.IP.Pool, "172.30.1.0/24")
-	setInt(&c.Network.IP.PrefixLen, 16)
-	setStr(&c.Network.Path.ListenHost, "0.0.0.0")
-	setInt(&c.Network.Path.RTSPPort, 8554)
-	setInt(&c.Network.Path.ONVIFPort, 8080)
-	setInt(&c.RTSP.Port, 554)
-	setInt(&c.RTSP.UDPRTPPort, 8000)
-	if c.RTSP.Transports == nil {
-		c.RTSP.Transports = []string{TransportTCP, TransportUDP}
-	}
-	setInt(&c.ONVIF.Port, 80)
-	if c.ONVIF.AuthTimeTolerance == 0 {
-		c.ONVIF.AuthTimeTolerance = 5 * time.Minute
-	}
+// fillSourceDefaults derives omitted snapshot paths from the source file.
+func (c *Config) fillSourceDefaults() {
 	for name, s := range c.Sources {
 		if s.Snapshot == "" && s.File != "" {
 			s.Snapshot = s.File[:len(s.File)-len(filepath.Ext(s.File))] + ".jpg"
