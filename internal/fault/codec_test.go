@@ -321,6 +321,23 @@ func TestJSONAlwaysStrict(t *testing.T) {
 	}
 }
 
+func TestJSONNullKeysCaseInsensitive(t *testing.T) {
+	var in Injection
+	if err := json.Unmarshal([]byte(`{"FREEZE":null,"Auth_Fail":null}`), &in); err != nil || in.Freeze == nil || in.AuthFail == nil {
+		t.Fatalf("got %+v, %v", in, err)
+	}
+	if err := json.Unmarshal([]byte(`{"LOSS":null}`), &in); err == nil || !strings.Contains(err.Error(), "must not be null") {
+		t.Fatalf("want null error, got %v", err)
+	}
+	var sc Scenario
+	if err := json.Unmarshal([]byte(`{"steps":[{"after":"1s","Freeze":null}]}`), &sc); err != nil || sc.Steps[0].Freeze == nil {
+		t.Fatalf("got %+v, %v", sc, err)
+	}
+	if err := json.Unmarshal([]byte(`{"steps":[{"after":"1s","freeze":{},"Clock_Skew":null}]}`), &sc); err == nil || !strings.Contains(err.Error(), "must not be null") {
+		t.Fatalf("want null error, got %v", err)
+	}
+}
+
 func TestONVIFMatches(t *testing.T) {
 	all := &ONVIFError{}
 	some := &ONVIFDelay{Actions: []string{"GetProfiles"}}

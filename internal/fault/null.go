@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // A fault written as null ("freeze:" or "freeze: null" in YAML,
@@ -64,6 +65,10 @@ func decodeStrictJSON(b []byte, v any) error {
 	return dec.Decode(v)
 }
 
+// jsonNullKeys returns the fault kinds written as null in the JSON object b.
+// Keys are matched against the known kinds case-insensitively, as
+// encoding/json matches field names. Unknown keys have already been
+// rejected by decodeStrictJSON.
 func jsonNullKeys(b []byte) ([]string, error) {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(b, &m); err != nil {
@@ -71,8 +76,14 @@ func jsonNullKeys(b []byte) ([]string, error) {
 	}
 	var keys []string
 	for k, v := range m {
-		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-			keys = append(keys, k)
+		if !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			continue
+		}
+		for _, kind := range Kinds {
+			if strings.EqualFold(k, string(kind)) {
+				keys = append(keys, string(kind))
+				break
+			}
 		}
 	}
 	return keys, nil
