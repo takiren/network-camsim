@@ -1,0 +1,52 @@
+{{- /* Device service (tds) responses. Data: *view. See soap.tmpl for rules. */ -}}
+
+{{define "tds:GetSystemDateAndTime" -}}
+<tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime><tt:DateTimeType>Manual</tt:DateTimeType><tt:DaylightSavings>false</tt:DaylightSavings><tt:TimeZone><tt:TZ>UTC0</tt:TZ></tt:TimeZone>{{template "datetime" (wrap "UTCDateTime" .Now)}}{{template "datetime" (wrap "LocalDateTime" .Now)}}</tds:SystemDateAndTime></tds:GetSystemDateAndTimeResponse>
+{{- end}}
+
+{{define "datetime" -}}
+<tt:{{.Name}}><tt:Time><tt:Hour>{{.T.Hour}}</tt:Hour><tt:Minute>{{.T.Minute}}</tt:Minute><tt:Second>{{.T.Second}}</tt:Second></tt:Time><tt:Date><tt:Year>{{.T.Year}}</tt:Year><tt:Month>{{printf "%d" .T.Month}}</tt:Month><tt:Day>{{.T.Day}}</tt:Day></tt:Date></tt:{{.Name}}>
+{{- end}}
+
+{{define "tds:GetCapabilities" -}}
+<tds:GetCapabilitiesResponse><tds:Capabilities>
+{{- if .CapDevice}}<tt:Device><tt:XAddr>{{x .DeviceXAddr}}</tt:XAddr><tt:Network><tt:IPFilter>false</tt:IPFilter><tt:ZeroConfiguration>false</tt:ZeroConfiguration><tt:IPVersion6>false</tt:IPVersion6><tt:DynDNS>false</tt:DynDNS></tt:Network><tt:System><tt:DiscoveryResolve>false</tt:DiscoveryResolve><tt:DiscoveryBye>false</tt:DiscoveryBye><tt:RemoteDiscovery>false</tt:RemoteDiscovery><tt:SystemBackup>false</tt:SystemBackup><tt:SystemLogging>false</tt:SystemLogging><tt:FirmwareUpgrade>false</tt:FirmwareUpgrade><tt:SupportedVersions><tt:Major>{{.VersionMajor}}</tt:Major><tt:Minor>{{.VersionMinor}}</tt:Minor></tt:SupportedVersions></tt:System><tt:IO><tt:InputConnectors>0</tt:InputConnectors><tt:RelayOutputs>0</tt:RelayOutputs></tt:IO><tt:Security><tt:TLS1.1>false</tt:TLS1.1><tt:TLS1.2>false</tt:TLS1.2><tt:OnboardKeyGeneration>false</tt:OnboardKeyGeneration><tt:AccessPolicyConfig>false</tt:AccessPolicyConfig><tt:X.509Token>false</tt:X.509Token><tt:SAMLToken>false</tt:SAMLToken><tt:KerberosToken>false</tt:KerberosToken><tt:RELToken>false</tt:RELToken></tt:Security></tt:Device>{{end}}
+{{- if .CapMedia}}<tt:Media><tt:XAddr>{{x .MediaXAddr}}</tt:XAddr><tt:StreamingCapabilities><tt:RTPMulticast>false</tt:RTPMulticast><tt:RTP_TCP>true</tt:RTP_TCP><tt:RTP_RTSP_TCP>true</tt:RTP_RTSP_TCP></tt:StreamingCapabilities><tt:Extension><tt:ProfileCapabilities><tt:MaximumNumberOfProfiles>1</tt:MaximumNumberOfProfiles></tt:ProfileCapabilities></tt:Extension></tt:Media>{{end -}}
+</tds:Capabilities></tds:GetCapabilitiesResponse>
+{{- end}}
+
+{{define "tds:GetServices" -}}
+<tds:GetServicesResponse><tds:Service><tds:Namespace>http://www.onvif.org/ver10/device/wsdl</tds:Namespace><tds:XAddr>{{x .DeviceXAddr}}</tds:XAddr>{{if .IncludeCapability}}<tds:Capabilities>{{template "tds:caps" .}}</tds:Capabilities>{{end}}<tds:Version><tt:Major>{{.VersionMajor}}</tt:Major><tt:Minor>{{.VersionMinor}}</tt:Minor></tds:Version></tds:Service><tds:Service><tds:Namespace>http://www.onvif.org/ver10/media/wsdl</tds:Namespace><tds:XAddr>{{x .MediaXAddr}}</tds:XAddr>{{if .IncludeCapability}}<tds:Capabilities>{{template "trt:caps" .}}</tds:Capabilities>{{end}}<tds:Version><tt:Major>{{.VersionMajor}}</tt:Major><tt:Minor>{{.VersionMinor}}</tt:Minor></tds:Version></tds:Service></tds:GetServicesResponse>
+{{- end}}
+
+{{define "tds:caps" -}}
+<tds:Capabilities><tds:Network IPFilter="false" ZeroConfiguration="false" IPVersion6="false" DynDNS="false" Dot11Configuration="false" HostnameFromDHCP="false" NTP="0"/><tds:Security TLS1.0="false" TLS1.1="false" TLS1.2="false" OnboardKeyGeneration="false" AccessPolicyConfig="false" DefaultAccessPolicy="false" Dot1X="false" RemoteUserHandling="false" X.509Token="false" SAMLToken="false" KerberosToken="false" UsernameToken="true" HttpDigest="true" RELToken="false"/><tds:System DiscoveryResolve="false" DiscoveryBye="false" RemoteDiscovery="false" SystemBackup="false" SystemLogging="false" FirmwareUpgrade="false" HttpFirmwareUpgrade="false" HttpSystemBackup="false" HttpSystemLogging="false" HttpSupportInformation="false"/></tds:Capabilities>
+{{- end}}
+
+{{define "tds:GetServiceCapabilities" -}}
+<tds:GetServiceCapabilitiesResponse>{{template "tds:caps" .}}</tds:GetServiceCapabilitiesResponse>
+{{- end}}
+
+{{define "tds:GetDeviceInformation" -}}
+<tds:GetDeviceInformationResponse><tds:Manufacturer>{{x .Info.Manufacturer}}</tds:Manufacturer><tds:Model>{{x .Info.Model}}</tds:Model><tds:FirmwareVersion>{{x .Info.FirmwareVersion}}</tds:FirmwareVersion><tds:SerialNumber>{{x .Info.SerialNumber}}</tds:SerialNumber><tds:HardwareId>{{x .Info.HardwareID}}</tds:HardwareId></tds:GetDeviceInformationResponse>
+{{- end}}
+
+{{define "tds:GetScopes" -}}
+<tds:GetScopesResponse>{{range .Scopes}}<tds:Scopes><tt:ScopeDef>Fixed</tt:ScopeDef><tt:ScopeItem>{{x .}}</tt:ScopeItem></tds:Scopes>{{end}}</tds:GetScopesResponse>
+{{- end}}
+
+{{define "tds:GetHostname" -}}
+<tds:GetHostnameResponse><tds:HostnameInformation><tt:FromDHCP>false</tt:FromDHCP>{{if .Hostname}}<tt:Name>{{x .Hostname}}</tt:Name>{{end}}</tds:HostnameInformation></tds:GetHostnameResponse>
+{{- end}}
+
+{{define "tds:GetDNS" -}}
+<tds:GetDNSResponse><tds:DNSInformation><tt:FromDHCP>false</tt:FromDHCP></tds:DNSInformation></tds:GetDNSResponse>
+{{- end}}
+
+{{define "tds:GetNTP" -}}
+<tds:GetNTPResponse><tds:NTPInformation><tt:FromDHCP>false</tt:FromDHCP></tds:NTPInformation></tds:GetNTPResponse>
+{{- end}}
+
+{{define "tds:GetNetworkInterfaces" -}}
+<tds:GetNetworkInterfacesResponse><tds:NetworkInterfaces token="eth0"><tt:Enabled>true</tt:Enabled><tt:Info><tt:Name>eth0</tt:Name><tt:HwAddress>{{x .MAC}}</tt:HwAddress><tt:MTU>1500</tt:MTU></tt:Info><tt:IPv4><tt:Enabled>true</tt:Enabled><tt:Config>{{if .IPv4}}<tt:Manual><tt:Address>{{x .IPv4}}</tt:Address><tt:PrefixLength>{{.PrefixLength}}</tt:PrefixLength></tt:Manual>{{end}}<tt:DHCP>false</tt:DHCP></tt:Config></tt:IPv4></tds:NetworkInterfaces></tds:GetNetworkInterfacesResponse>
+{{- end}}

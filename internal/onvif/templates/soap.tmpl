@@ -1,0 +1,23 @@
+{{- /*
+SOAP envelope and faults.
+
+Rules for every template in this directory:
+  - every string value is inserted through the "x" function (XML escape);
+  - numbers go through "num" or are Go ints;
+  - .Body of "envelope" is already rendered XML and inserted verbatim.
+*/ -}}
+
+{{define "envelope" -}}
+<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="{{x .SOAPNS}}" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema" xmlns:ter="http://www.onvif.org/ver10/error"><s:Header/><s:Body>{{.Body}}</s:Body></s:Envelope>
+{{end}}
+
+{{define "fault12" -}}
+<s:Fault><s:Code><s:Value>s:{{x .Code}}</s:Value>{{template "subcode" .Subcodes}}</s:Code><s:Reason><s:Text xml:lang="en">{{x .Reason}}</s:Text></s:Reason></s:Fault>
+{{- end}}
+
+{{define "subcode"}}{{if .}}<s:Subcode><s:Value>ter:{{x (index . 0)}}</s:Value>{{template "subcode" (tail .)}}</s:Subcode>{{end}}{{end}}
+
+{{define "fault11" -}}
+<s:Fault><faultcode>s:{{x .Code11}}</faultcode><faultstring>{{x .Reason}}</faultstring></s:Fault>
+{{- end}}
