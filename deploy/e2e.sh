@@ -7,6 +7,9 @@
 #
 #  1. Starts deploy/compose.yaml and checks several cameras with ffprobe from
 #     another container on the "camsim" network (TCP and UDP, Digest auth).
+#     Checks ONVIF and the snapshot with curl: GetDeviceInformation,
+#     GetCapabilities, GetStreamUri (whose URL is then probed) and
+#     /snapshot.jpg, with HTTP Digest auth.
 #  2. Checks the IP alias lifecycle on a real kernel: camsim removes a stale
 #     alias left in the pool at startup, adds one alias per camera and
 #     removes them all on shutdown.
@@ -82,6 +85,27 @@ expect_stream() {
 	done
 }
 
+# curl_ ARGS...: runs curl in a container on the camsim network.
+curl_() {
+	docker run --rm --network camsim "$ffmpeg_image" curl -sS --max-time 10 "$@"
+}
+
+# soap URL BODY [USER:PASSWORD]: posts a SOAP 1.2 request (HTTP Digest auth
+# when credentials are given) and prints the response.
+soap() {
+	env='<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>'"$2"'</s:Body></s:Envelope>'
+	if [ $# -ge 3 ]; then
+		curl_ --digest -u "$3" -H 'Content-Type: application/soap+xml' -d "$env" "$1"
+	else
+		curl_ -H 'Content-Type: application/soap+xml' -d "$env" "$1"
+	fi
+}
+
+# element NAME: prints the text of the first <NAME> element of stdin.
+element() {
+	sed -n "s|.*<$1>\([^<]*\)</$1>.*|\1|p" | head -n 1
+}
+
 # aliases CONTAINER: lists the IPv4 addresses on eth0 inside the pool.
 aliases() {
 	docker run --rm --network "container:$1" "$ffmpeg_image" ip -4 -o addr show dev eth0 |
@@ -111,6 +135,31 @@ if probe rtsp://172.30.1.5/stream1 tcp >/dev/null 2>&1; then
 fi
 echo "ok   unassigned address does not answer"
 
+log "1b. ONVIF and snapshot"
+tds='xmlns="http://www.onvif.org/ver10/device/wsdl"'
+trt='xmlns="http://www.onvif.org/ver10/media/wsdl"'
+got=$(soap http://172.30.1.1/onvif/device_service "<GetDeviceInformation $tds/>" admin:admin | element tds:Manufacturer)
+[ "$got" = CamSim ] || fail "GetDeviceInformation: manufacturer \"$got\""
+echo "ok   GetDeviceInformation (Digest): manufacturer $got"
+got=$(soap http://172.30.1.1/onvif/device_service "<GetDeviceInformation $tds/>" admin:wrong | element tds:Manufacturer)
+[ -z "$got" ] || fail "GetDeviceInformation accepted a wrong password"
+echo "ok   GetDeviceInformation rejects a wrong password"
+got=$(soap http://172.30.1.1/onvif/device_service "<GetCapabilities $tds/>" | grep -o 'http://[^<]*media_service')
+[ "$got" = http://172.30.1.1/onvif/media_service ] || fail "GetCapabilities: media XAddr \"$got\""
+echo "ok   GetCapabilities: media XAddr $got"
+uri=$(soap http://172.30.1.2/onvif/media_service "<GetStreamUri $trt><ProfileToken>main</ProfileToken></GetStreamUri>" admin:gatepass | element tt:Uri)
+[ "$uri" = rtsp://172.30.1.2/stream1 ] || fail "GetStreamUri (gate-01): \"$uri\""
+echo "ok   GetStreamUri (gate-01, Digest): $uri"
+expect_stream "$(echo "$uri" | sed 's|rtsp://|rtsp://admin:gatepass@|')" tcp
+uri=$(soap http://172.30.1.50/onvif/media_service "<GetStreamUri $trt><ProfileToken>main</ProfileToken></GetStreamUri>" | element tt:Uri)
+[ "$uri" = rtsp://172.30.1.50/stream1 ] || fail "GetStreamUri (back-door): \"$uri\""
+echo "ok   GetStreamUri (back-door, no auth): $uri"
+got=$(curl_ -o /dev/null -w '%{http_code}' http://172.30.1.1/snapshot.jpg)
+[ "$got" = 401 ] || fail "snapshot without credentials: $got"
+got=$(curl_ --digest -u admin:admin -o /dev/null -w '%{http_code} %{content_type}' http://172.30.1.1/snapshot.jpg)
+[ "$got" = "200 image/jpeg" ] || fail "snapshot: $got"
+echo "ok   /snapshot.jpg: 401 without credentials, $got with Digest"
+
 log "2. alias lifecycle"
 # The compose camsim uses the same pool; stop it so the addresses are free.
 $compose stop camsim
@@ -125,6 +174,9 @@ docker run -d --name "$cam" --network "container:$netns" \
 	--security-opt no-new-privileges:true --read-only \
 	network-camsim:dev >/dev/null
 expect_stream rtsp://admin:admin@172.30.1.1/stream1 tcp
+got=$(soap http://172.30.1.1/onvif/device_service "<GetDeviceInformation $tds/>" admin:admin | element tds:Manufacturer)
+[ "$got" = CamSim ] || fail "ONVIF under the hardened container: \"$got\""
+echo "ok   ONVIF on :80 under cap_drop ALL + NET_BIND_SERVICE"
 docker logs "$cam" 2>&1 | grep -q 'removed stale camera ip aliases.*172.30.1.200' ||
 	fail "stale alias not reported as removed"
 got=$(aliases "$netns" | tr '\n' ' ')
