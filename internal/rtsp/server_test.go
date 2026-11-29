@@ -2,6 +2,7 @@ package rtsp
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -468,14 +469,14 @@ type countingHook struct {
 	sent  int
 }
 
-func (h *countingHook) AccessUnit(*media.AccessUnit) bool {
+func (h *countingHook) AccessUnit(context.Context, *media.AccessUnit) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.aus++
 	return true
 }
 
-func (h *countingHook) Packets(pkts []*rtp.Packet) []*rtp.Packet {
+func (h *countingHook) Packets(_ context.Context, pkts []*rtp.Packet) []*rtp.Packet {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.sent >= h.limit {
@@ -559,5 +560,76 @@ func TestTrailingSlash(t *testing.T) {
 				t.Errorf("Sessions = %d, want 1", n)
 			}
 		})
+	}
+}
+
+// blockingHook lets the first access unit through and then blocks in
+// Packets until its context is canceled, like a long delay fault.
+type blockingHook struct {
+	mu       sync.Mutex
+	calls    int
+	canceled chan struct{}
+}
+
+func (h *blockingHook) AccessUnit(context.Context, *media.AccessUnit) bool { return true }
+
+func (h *blockingHook) Packets(ctx context.Context, pkts []*rtp.Packet) []*rtp.Packet {
+	h.mu.Lock()
+	h.calls++
+	first := h.calls == 1
+	h.mu.Unlock()
+	if first {
+		return pkts
+	}
+	<-ctx.Done()
+	select {
+	case h.canceled <- struct{}{}:
+	default:
+	}
+	return pkts
+}
+
+func TestPauseInterruptsBlockingHook(t *testing.T) {
+	src := newTestSource(t)
+	s := newTestServer(t, Config{UDPRTPAddress: "-"})
+	hook := &blockingHook{canceled: make(chan struct{}, 1)}
+	err := s.AddMount(Mount{
+		Path:           "/cam/stream1",
+		Source:         src,
+		NewSessionHook: func(SessionInfo) SessionHook { return hook },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := play(t, streamURL(s, "/cam/stream1", ""), gortsplib.ProtocolTCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.next(t)
+	// Wait until the hook is blocking on the second access unit.
+	deadline := time.Now().Add(timeout)
+	for {
+		hook.mu.Lock()
+		calls := hook.calls
+		hook.mu.Unlock()
+		if calls >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("hook not called twice")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	start := time.Now()
+	if _, err := p.c.Pause(); err != nil {
+		t.Fatalf("PAUSE: %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("PAUSE took %v", d)
+	}
+	select {
+	case <-hook.canceled:
+	case <-time.After(timeout):
+		t.Fatal("hook context not canceled on PAUSE")
 	}
 }

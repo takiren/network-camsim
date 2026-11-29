@@ -1,6 +1,7 @@
 package rtsp
 
 import (
+	"context"
 	"errors"
 	"net"
 	"sync"
@@ -32,9 +33,9 @@ type session struct {
 
 	mu     sync.Mutex
 	closed bool
-	hook   SessionHook   // created at the first PLAY
-	stop   chan struct{} // non-nil while a sender runs
-	exited chan struct{} // closed when that sender exits
+	hook   SessionHook        // created at the first PLAY
+	cancel context.CancelFunc // non-nil while a sender runs; stops it
+	exited chan struct{}      // closed when that sender exits
 }
 
 // play starts the sender goroutine unless it is already running.
@@ -44,7 +45,7 @@ func (s *session) play() error {
 	if s.closed {
 		return errors.New("rtsp: session closed")
 	}
-	if s.stop != nil {
+	if s.cancel != nil {
 		return nil
 	}
 	sub, err := s.mount.Source.Subscribe()
@@ -60,20 +61,22 @@ func (s *session) play() error {
 			Done:       s.done,
 		})
 	}
-	s.stop = make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
 	s.exited = make(chan struct{})
-	go s.send(sub, s.hook, s.stop, s.exited)
+	go s.send(ctx, sub, s.hook, s.exited)
 	return nil
 }
 
-// pause stops the sender goroutine and waits for it to exit.
+// pause stops the sender goroutine (canceling the context its hook calls
+// receive) and waits for it to exit.
 func (s *session) pause() {
 	s.mu.Lock()
-	stop, exited := s.stop, s.exited
-	s.stop, s.exited = nil, nil
+	cancel, exited := s.cancel, s.exited
+	s.cancel, s.exited = nil, nil
 	s.mu.Unlock()
-	if stop != nil {
-		close(stop)
+	if cancel != nil {
+		cancel()
 		<-exited
 	}
 }
@@ -93,8 +96,8 @@ func (s *session) close() {
 }
 
 // send packetizes the access units of sub and writes them to the session's
-// stream until stop is closed or the source goes away.
-func (s *session) send(sub *media.Subscription, hook SessionHook, stop <-chan struct{}, exited chan<- struct{}) {
+// stream until ctx is canceled or the source goes away.
+func (s *session) send(ctx context.Context, sub *media.Subscription, hook SessionHook, exited chan<- struct{}) {
 	defer close(exited)
 	defer sub.Close()
 
@@ -106,7 +109,7 @@ func (s *session) send(sub *media.Subscription, hook SessionHook, stop <-chan st
 	for {
 		var au media.AccessUnit
 		select {
-		case <-stop:
+		case <-ctx.Done():
 			return
 		case a, ok := <-sub.C():
 			if !ok {
@@ -116,8 +119,14 @@ func (s *session) send(sub *media.Subscription, hook SessionHook, stop <-chan st
 			}
 			au = a
 		}
-		if hook != nil && !hook.AccessUnit(&au) {
-			continue
+		if hook != nil {
+			keep := hook.AccessUnit(ctx, &au)
+			if ctx.Err() != nil {
+				return // paused or closed while the hook was running
+			}
+			if !keep {
+				continue
+			}
 		}
 		pkts, err := s.enc.Encode(au.NALUs)
 		if err != nil {
@@ -134,7 +143,10 @@ func (s *session) send(sub *media.Subscription, hook SessionHook, stop <-chan st
 		}
 		ntp := startNTP.Add(ptsToDuration(au.PTS - firstPTS))
 		if hook != nil {
-			pkts = hook.Packets(pkts)
+			pkts = hook.Packets(ctx, pkts)
+			if ctx.Err() != nil {
+				return // paused or closed while the hook was running
+			}
 		}
 		for _, p := range pkts {
 			err := s.stream.WritePacketRTPWithNTP(s.medi, p, ntp)
