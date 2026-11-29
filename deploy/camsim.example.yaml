@@ -8,7 +8,9 @@
 #
 #   go run ./cmd/camsim serve -c deploy/camsim.example.yaml
 #
-# Cameras are served at rtsp://<host>:8554/<name>/stream1.
+# Cameras are served at rtsp://<host>:8554/<name>/stream1, with ONVIF at
+# http://<host>:8080/onvif/<name>/device_service and a snapshot at
+# http://<host>:8080/<name>/snapshot.jpg.
 version: 1
 
 network:
@@ -17,6 +19,7 @@ network:
     listen_host: 0.0.0.0
     advertise_host: ""     # empty: derive the host from the request
     rtsp_port: 8554
+    onvif_port: 8080       # ONVIF and snapshots
 
 rtsp:
   udp_rtp_port: 8000       # server RTP port for UDP; RTCP uses 8001
@@ -27,10 +30,11 @@ sources:
     # Relative paths are resolved against this file's directory.
     file: ../media/sample_1080p15.h264
     fps: 15
+    # snapshot defaults to the file with a .jpg extension (written by gen.sh).
 
 defaults:
   source: default
-  auth:                    # RTSP Digest authentication
+  auth:                    # RTSP Digest, ONVIF WS-Security / HTTP Digest, snapshot HTTP Digest
     user: admin
     password: admin
 

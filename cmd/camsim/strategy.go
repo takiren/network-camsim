@@ -21,7 +21,7 @@ func newStrategy(cfg *config.Config, cams []config.ResolvedCamera, log *slog.Log
 		if err != nil {
 			return nil, nil, err
 		}
-		return s, []any{"rtsp", opts.Address, "udp", opts.UDPRTPAddress}, nil
+		return s, []any{"rtsp", opts.Address, "udp", opts.UDPRTPAddress, "onvif", opts.HTTPAddress}, nil
 	case config.ModeIP:
 		return newIPStrategy(cfg, cams, log)
 	default:

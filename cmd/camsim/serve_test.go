@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -95,10 +98,11 @@ cameras: [{name: cam}]
 func TestServePathMode(t *testing.T) {
 	// TCP only, so the test does not depend on free UDP ports.
 	port := freeTCPPort(t)
+	httpPort := freeTCPPort(t)
 	p := writeConfig(t, fmt.Sprintf(`version: 1
 network:
   mode: path
-  path: {listen_host: 127.0.0.1, rtsp_port: %d}
+  path: {listen_host: 127.0.0.1, rtsp_port: %d, onvif_port: %d}
 rtsp: {transports: [tcp]}
 sources: {default: {file: FIXTURE, fps: 15}}
 defaults:
@@ -109,7 +113,7 @@ cameras:
     count: 2
   - name: open
     auth: none
-`, port))
+`, port, httpPort))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -131,9 +135,25 @@ cameras:
 		t.Errorf("%d cameras, want 3", n)
 	}
 
+	// ONVIF GetStreamUri on the shared HTTP port returns the RTSP URL.
+	httpBase := "http://127.0.0.1:" + strconv.Itoa(httpPort)
+	streamURI := onvifStreamURI(t, httpBase+"/onvif/open/media_service")
+	if want := "rtsp://127.0.0.1:" + strconv.Itoa(port) + "/open/stream1"; streamURI != want {
+		t.Errorf("GetStreamUri = %q, want %q", streamURI, want)
+	}
+	// The snapshot defaults to the source file with a .jpg extension.
+	resp, err := http.Get(httpBase + "/open/snapshot.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/jpeg" {
+		t.Errorf("snapshot: status %d, type %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+
 	for _, url := range []string{
 		"rtsp://admin:admin@127.0.0.1:" + strconv.Itoa(port) + "/gate-02/stream1",
-		"rtsp://127.0.0.1:" + strconv.Itoa(port) + "/open/stream1",
+		streamURI,
 	} {
 		u, err := base.ParseURL(url)
 		if err != nil {
@@ -159,6 +179,28 @@ cameras:
 	case <-time.After(10 * time.Second):
 		t.Fatal("serve did not shut down")
 	}
+}
+
+// onvifStreamURI calls GetStreamUri without credentials and returns the URI.
+func onvifStreamURI(t *testing.T, mediaURL string) string {
+	t.Helper()
+	const env = `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>` +
+		`<GetStreamUri xmlns="http://www.onvif.org/ver10/media/wsdl"><ProfileToken>main</ProfileToken></GetStreamUri>` +
+		`</s:Body></s:Envelope>`
+	resp, err := http.Post(mediaURL, "application/soap+xml", strings.NewReader(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`<tt:Uri>([^<]*)</tt:Uri>`).FindSubmatch(body)
+	if resp.StatusCode != http.StatusOK || m == nil {
+		t.Fatalf("GetStreamUri: status %d\n%s", resp.StatusCode, body)
+	}
+	return html.UnescapeString(string(m[1]))
 }
 
 func TestExampleConfigsAreValid(t *testing.T) {

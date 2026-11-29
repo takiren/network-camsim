@@ -23,6 +23,8 @@ ffplay -rtsp_transport tcp rtsp://admin:admin@127.0.0.1:8554/entrance/stream1
 
 - `media/gen.sh [OUTPUT_DIR]` は `sample_1080p15.h264` と `.jpg` を書き出します (既定は `media/`)。`SIZE`、`FPS`、`DURATION` の環境変数で変更できます (例: `SIZE=1280x720 media/gen.sh`)
 - カメラは `rtsp://<host>:8554/<name>/stream1` で配信されます。TCP interleaved と UDP ユニキャストに対応し、認証は Digest です
+- ONVIF (Device / Media) は `http://<host>:8080/onvif/<name>/device_service`、スナップショットは `http://<host>:8080/<name>/snapshot.jpg` です。認証情報は RTSP と共通です (ONVIF は WS-Security UsernameToken か HTTP Digest、スナップショットは HTTP Digest)
+- ONVIF の応答に含める URL のホストは、リクエストの `Host` ヘッダから作ります。`network.path.advertise_host` を設定するとそちらを使います
 - `Ctrl-C` (SIGINT) / SIGTERM で停止します
 
 ## 使い方 (ip モード, docker compose)
