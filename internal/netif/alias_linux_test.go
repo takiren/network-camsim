@@ -425,6 +425,10 @@ func TestAliasNotOwnedPrivileged(t *testing.T) {
 	wantAddrs(t, link, "172.30.0.10/16", foreign.String(), foreignSecondary.String())
 }
 
+// TestAliasConcurrentPrivileged checks that concurrent calls do not break
+// anything: the final state is correct and -race reports nothing. It does
+// not reliably detect a missing mutex, since the individual netlink
+// operations are idempotent and the racy windows are hard to hit.
 func TestAliasConcurrentPrivileged(t *testing.T) {
 	requirePrivileged(t)
 	const primary = "172.30.0.10/16"
