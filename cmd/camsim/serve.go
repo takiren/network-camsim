@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -56,6 +58,12 @@ func runServe(ctx context.Context, cfgPath string, log *slog.Logger, ready func(
 	sources, err := camera.LoadSources(cfg.Sources)
 	if err != nil {
 		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		if sources[name].Snapshot == nil {
+			log.Warn("snapshot file not found; cameras on this source have no snapshot",
+				"source", name, "snapshot", cfg.Sources[name].Snapshot)
+		}
 	}
 
 	strategy, attrs, err := newStrategy(cfg, cams, log)

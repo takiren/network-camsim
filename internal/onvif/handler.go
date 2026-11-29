@@ -7,7 +7,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	pathpkg "path"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -129,6 +132,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	req, fault := parseRequest(bytes.NewReader(raw))
 	if fault != nil {
+		// HTTP Digest clients such as curl --digest probe with an empty body
+		// first and expect a challenge. An empty body cannot be a PRE_AUTH
+		// action, so ask for credentials instead of reporting bad XML.
+		if _, enabled := h.dev.Credentials(); enabled && len(bytes.TrimSpace(raw)) == 0 && !hasDigestHeader(r) {
+			h.writeAuthFailure(w, req.version, authMissing)
+			return
+		}
 		h.writeFault(w, req.version, fault)
 		return
 	}
@@ -252,15 +262,78 @@ func (h *Handler) writeAuthFailure(w http.ResponseWriter, v soapVersion, res aut
 }
 
 // requestHost returns the Host the client used, falling back to the local
-// address of the connection.
+// address of the connection when the request has no Host or an unusable one
+// (see validHost), so that advertised URLs are always well formed.
 func requestHost(r *http.Request) string {
-	if r.Host != "" {
+	if validHost(r.Host) {
 		return r.Host
 	}
 	if a, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
 		return a.String()
 	}
 	return ""
+}
+
+// validHost reports whether h is "host", "host:port", "[v6]" or "[v6]:port"
+// with a non-empty host that is a DNS name or an IP address (IPv6 only in
+// brackets, without zone) and, if present, a port between 1 and 65535.
+func validHost(h string) bool {
+	host, port := h, ""
+	hasPort := false
+	if strings.HasPrefix(h, "[") {
+		end := strings.IndexByte(h, ']')
+		if end < 0 {
+			return false
+		}
+		host = h[1:end]
+		switch rest := h[end+1:]; {
+		case rest == "":
+		case rest[0] == ':':
+			port, hasPort = rest[1:], true
+		default:
+			return false
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" {
+			return false
+		}
+	} else {
+		if i := strings.LastIndexByte(h, ':'); i >= 0 {
+			host, port, hasPort = h[:i], h[i+1:], true
+		}
+		if !validHostname(host) {
+			return false
+		}
+	}
+	if hasPort {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || strings.TrimLeft(port, "0123456789") != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// validHostname reports whether s is a DNS name (letters, digits, '-' and
+// '_' in labels of 1 to 63 characters, optionally ending with a dot) or an
+// IPv4 address.
+func validHostname(s string) bool {
+	s = strings.TrimSuffix(s, ".")
+	if s == "" || len(s) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(s, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range []byte(label) {
+			ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
+			if !ok {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // localIPv4 returns the local IPv4 address of the connection, or "".
@@ -296,4 +369,32 @@ func lookupAction(ns, local, path string) (Service, *actionDef) {
 		return ServiceDevice, deviceActions[local]
 	}
 	return "", nil
+}
+
+// Protect returns a handler that serves next only to clients authenticated
+// with HTTP Digest against the device credentials, using the same realm and
+// server nonces as the SOAP services. It is meant for the non-SOAP resources
+// of the camera, such as the JPEG snapshot. When authentication is disabled
+// (Device.Credentials reports enabled false) every request is served.
+//
+// Failures get HTTP 401 with a WWW-Authenticate Digest challenge
+// (stale=true when only the server nonce expired). Basic is not offered,
+// like RTSP (docs/design.md 9.2). Hooks are not applied.
+func (h *Handler) Protect(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := authOK
+		if cred, enabled := h.dev.Credentials(); enabled {
+			res = h.auth.authenticate(r, nil, cred, h.now())
+		}
+		switch res {
+		case authOK:
+			next.ServeHTTP(w, r)
+			return
+		case authStaleDigest:
+			w.Header().Set("WWW-Authenticate", h.auth.challenge(true))
+		default:
+			w.Header().Set("WWW-Authenticate", h.auth.challenge(false))
+		}
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	})
 }

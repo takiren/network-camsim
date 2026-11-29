@@ -113,6 +113,12 @@ networks:
 | path | `rtsp://<host>:8554/<name>/stream1` | `http://<host>:8080/onvif/<name>/device_service` |
 | port | `rtsp://<host>:8554/<name>/stream1` | `http://<host>:<18000+n>/onvif/device_service` |
 
+- `advertise_host` が空のとき、HTTP の URL (XAddr、スナップショット) には `Host` ヘッダの値を **ポートごと** そのまま使う。クライアントが実際に到達した host:port なので、HTTP のポートをマッピングで付け替えても使える
+- RTSP の URL (`GetStreamUri`) は、`Host` のホスト部分に設定の `rtsp_port` を付ける。外側の RTSP ポートは知りようがないため、`-p 18554:8554` のように RTSP のポートを付け替えると、返す URL がそのままでは使えない。RTSP は外側でも同じ番号で公開する
+- `advertise_host` を指定した場合、ポートはどちらも設定値 (`onvif_port` / `rtsp_port`) になる。したがって、ホスト側でも同じ番号で公開する必要がある
+- `Host` が空、またはホスト部が空や角かっこ無しの IPv6 など使えない値のときは、接続のローカルアドレスを使う
+- `ip` モードでは `Host` ヘッダを使わず、常にカメラの IP と設定のポート (`onvif.port` / `rtsp.port`) で URL を作る。既定のポート (80 / 554) は URL から省く
+
 ## 5. メディア
 
 ### 5.1 ソース
@@ -141,6 +147,8 @@ ffmpeg -i sample_1080p15.h264 -frames:v 1 sample_1080p15.jpg
 
 - ソースごとに用意した静止 JPEG をそのまま返す (既定ではソースと同名の `.jpg`)。デコーダは持たない
 - `ip` モードでは `http://<ip>/snapshot.jpg`、`path` モードでは `http://<host>:8080/<name>/snapshot.jpg` で提供する
+- 認証は RTSP と同じ認証情報で、HTTP Digest のみ (Basic は受け付けない)
+- `snapshot` を明示した場合はファイルが無いと起動エラーにする。既定のパスに無い場合は警告を出し、そのソースのカメラはスナップショットなしになる (`GetSnapshotUri` は `ter:ActionNotSupported`)
 
 ## 6. RTSP
 
@@ -457,7 +465,7 @@ docs/                  設計ドキュメント
 
 - **ユニットテスト**: 設定のマージと展開、名前の採番、IP の割り当て、WS-Security の digest、SOAP のディスパッチ、フォールトのスケジューラ
 - **結合テスト (Go)**: gortsplib のクライアントで DESCRIBE から PLAY まで行い、RTP を受信できること (TCP と UDP)、Digest 認証が効くこと。ONVIF は `use-go/onvif` のクライアントで `GetProfiles` から `GetStreamUri` まで
-- **E2E (Linux CI)**: compose で `ip` モードを立ち上げ、別のコンテナから `ffprobe` で各カメラの RTSP を確認する
+- **E2E (Linux CI)**: compose で `ip` モードを立ち上げ、別のコンテナから `ffprobe` で各カメラの RTSP を確認する。ONVIF (`GetDeviceInformation`、`GetCapabilities`、`GetStreamUri` で得た URL への接続) とスナップショットを `curl` で確認する
 - **手動確認**: VLC / ffplay、ONVIF Device Manager、実際に使っている VMS
 
 ## 17. マイルストーン

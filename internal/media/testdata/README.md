@@ -22,4 +22,8 @@ ffmpeg -f lavfi -i testsrc2=size=160x120:rate=15 -t 1 \
 ffmpeg -f lavfi -i testsrc2=size=160x120:rate=15 -frames:v 3 \
   -c:v libx264 -profile:v main -pix_fmt yuv420p -bf 0 -g 15 \
   -flags +ildct+ilme -x264-params repeat-headers=1 -f h264 160x120_interlaced.h264
+
+# Snapshot of the first fixture (the default snapshot path of a source is its
+# file with the extension replaced by .jpg)
+ffmpeg -f lavfi -i testsrc2=size=160x120:rate=15 -frames:v 1 -q:v 5 160x120_15fps_gop15.jpg
 ```

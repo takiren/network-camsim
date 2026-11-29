@@ -32,4 +32,7 @@
 //   - no credentials, or a bad HTTP Digest: HTTP 401 with a
 //     WWW-Authenticate Digest challenge (so HTTP Digest clients can retry);
 //   - a rejected UsernameToken: HTTP 400, the status of env:Sender faults.
+//
+// Non-SOAP resources of the camera (the JPEG snapshot) can be guarded with
+// the same credentials through [Handler.Protect] (HTTP Digest only).
 package onvif

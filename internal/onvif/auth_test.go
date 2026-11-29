@@ -3,6 +3,7 @@ package onvif_test
 import (
 	"encoding/base64"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -194,6 +195,27 @@ func TestHTTPDigest(t *testing.T) {
 	}
 }
 
+// TestHTTPDigestEmptyProbe: curl --digest first POSTs an empty body and
+// expects a challenge before sending the request with credentials.
+func TestHTTPDigestEmptyProbe(t *testing.T) {
+	const ct = "application/soap+xml; charset=utf-8"
+	_, msvc := authServer(t, onvif.Options{})
+	r := post(t, msvc, ct, "", nil)
+	if r.status != http.StatusUnauthorized || !strings.HasPrefix(r.header.Get("WWW-Authenticate"), "Digest ") {
+		t.Errorf("empty body: status %d, WWW-Authenticate %q", r.status, r.header.Get("WWW-Authenticate"))
+	}
+	// With credentials (or without authentication) an empty body is still
+	// malformed.
+	authz := digestAuthorization(r.header.Get("WWW-Authenticate"), "pw", "/onvif/media_service")
+	if r := post(t, msvc, ct, "", http.Header{"Authorization": {authz}}); r.status != http.StatusBadRequest {
+		t.Errorf("empty body with digest: status %d, want 400", r.status)
+	}
+	_, open := noAuthServer(t)
+	if r := post(t, open, ct, "", nil); r.status != http.StatusBadRequest {
+		t.Errorf("empty body without auth: status %d, want 400", r.status)
+	}
+}
+
 func TestHTTPDigestNonASCIIRealm(t *testing.T) {
 	const realm = `カメラ "東" \ 1`
 	_, msvc := authServer(t, onvif.Options{Realm: realm})
@@ -219,4 +241,69 @@ func TestAuthDisabled(t *testing.T) {
 	if r := soap12(t, msvc, wsse("x", "y", true, time.Now(), nil), `<trt:GetProfiles/>`); r.status != 200 {
 		t.Errorf("GetProfiles with bogus token: status %d", r.status)
 	}
+}
+
+func TestProtect(t *testing.T) {
+	type result struct {
+		StatusCode int
+		Header     http.Header
+	}
+	get := func(t *testing.T, url, authz string) result {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if authz != "" {
+			req.Header.Set("Authorization", authz)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return result{resp.StatusCode, resp.Header}
+	}
+	newProtected := func(t *testing.T, dev *testDevice) string {
+		t.Helper()
+		h := onvif.NewHandler(dev, onvif.Options{})
+		srv := httptest.NewServer(h.Protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("ok"))
+		})))
+		t.Cleanup(srv.Close)
+		return srv.URL + "/snapshot.jpg"
+	}
+
+	t.Run("Enabled", func(t *testing.T) {
+		url := newProtected(t, &testDevice{cred: onvif.Credentials{Username: "admin", Password: "pw"}})
+		first := get(t, url, "")
+		challenge := first.Header.Get("WWW-Authenticate")
+		if first.StatusCode != http.StatusUnauthorized || !strings.HasPrefix(challenge, "Digest ") {
+			t.Fatalf("no credentials: status %d, WWW-Authenticate %q", first.StatusCode, challenge)
+		}
+		ok := digestAuthorizationMethod(http.MethodGet, challenge, "camsim", "pw", "/snapshot.jpg")
+		if r := get(t, url, ok); r.StatusCode != http.StatusOK {
+			t.Errorf("valid digest: status %d", r.StatusCode)
+		}
+		// A digest computed for POST does not authorize a GET.
+		forPost := digestAuthorization(challenge, "pw", "/snapshot.jpg")
+		if r := get(t, url, forPost); r.StatusCode != http.StatusUnauthorized {
+			t.Errorf("digest for POST: status %d", r.StatusCode)
+		}
+		bad := digestAuthorizationMethod(http.MethodGet, challenge, "camsim", "wrong", "/snapshot.jpg")
+		if r := get(t, url, bad); r.StatusCode != http.StatusUnauthorized || r.Header.Get("WWW-Authenticate") == "" {
+			t.Errorf("wrong password: status %d", r.StatusCode)
+		}
+		basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("admin:pw"))
+		if r := get(t, url, basic); r.StatusCode != http.StatusUnauthorized {
+			t.Errorf("Basic: status %d, want 401", r.StatusCode)
+		}
+	})
+
+	t.Run("Disabled", func(t *testing.T) {
+		url := newProtected(t, &testDevice{noAuth: true})
+		if r := get(t, url, ""); r.StatusCode != http.StatusOK {
+			t.Errorf("status %d", r.StatusCode)
+		}
+	})
 }

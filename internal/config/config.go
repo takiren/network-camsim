@@ -228,11 +228,17 @@ func (c *Config) resolvePaths(dir string) {
 	}
 }
 
+// DefaultSnapshotPath returns the snapshot path used when a source does not
+// set one: file with its extension replaced by ".jpg".
+func DefaultSnapshotPath(file string) string {
+	return file[:len(file)-len(filepath.Ext(file))] + ".jpg"
+}
+
 // fillSourceDefaults derives omitted snapshot paths from the source file.
 func (c *Config) fillSourceDefaults() {
 	for name, s := range c.Sources {
 		if s.Snapshot == "" && s.File != "" {
-			s.Snapshot = s.File[:len(s.File)-len(filepath.Ext(s.File))] + ".jpg"
+			s.Snapshot = DefaultSnapshotPath(s.File)
 		}
 		c.Sources[name] = s
 	}
