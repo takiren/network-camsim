@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,18 +27,26 @@ import (
 // and returns the API URL. The daemon stops when the test ends.
 func startDaemon(t *testing.T, cameras string) string {
 	t.Helper()
+	return startDaemonWith(t, func(cfg string) string { return writeConfig(t, cfg) }, "FIXTURE", cameras)
+}
+
+// startDaemonWith is startDaemon with the source file path given as
+// source and the configuration written by write, which returns the path
+// passed to serve -c.
+func startDaemonWith(t *testing.T, write func(cfg string) string, source, cameras string) string {
+	t.Helper()
 	apiPort, rtspPort := freeTCPPort(t), freeTCPPort(t)
-	p := writeConfig(t, fmt.Sprintf(`version: 1
+	p := write(fmt.Sprintf(`version: 1
 api: {listen: 127.0.0.1:%d}
 network:
   mode: path
   path: {listen_host: 127.0.0.1, rtsp_port: %d}
 rtsp: {transports: [tcp]}
-sources: {default: {file: FIXTURE, fps: 15}}
+sources: {default: {file: %s, fps: 15}}
 defaults:
   source: default
   auth: {user: admin, password: admin}
-%s`, apiPort, rtspPort, cameras))
+%s`, apiPort, rtspPort, source, cameras))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan struct{})
@@ -273,6 +283,77 @@ func TestCLIConfigExport(t *testing.T) {
 	}
 	if cams[0].Auth.Password != "gatepass" || cams[2].Auth.Password != "admin" {
 		t.Errorf("exported auth: %+v / %+v", cams[0].Auth, cams[2].Auth)
+	}
+}
+
+func TestCLIConfigExportRelativeConfig(t *testing.T) {
+	// serve -c with a relative path and a relative source: the export must
+	// still name the source by an absolute path.
+	fixture, err := os.ReadFile("../../internal/media/testdata/160x120_15fps_gop15.h264")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.h264"), fixture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	apiURL := startDaemonWith(t, func(cfg string) string {
+		if err := os.WriteFile("camsim.yaml", []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return "camsim.yaml"
+	}, "a.h264", "cameras: [{name: entrance}]\n")
+
+	out := mustRun(t, "config", "export", "--api", apiURL)
+	t.Chdir(t.TempDir()) // load it from elsewhere
+	exported := filepath.Join(t.TempDir(), "exported.yaml")
+	if err := os.WriteFile(exported, []byte(out), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(exported)
+	if err != nil {
+		t.Fatalf("exported config: %v\n%s", err, out)
+	}
+	if f := cfg.Sources["default"].File; !filepath.IsAbs(f) || filepath.Base(f) != "a.h264" {
+		t.Errorf("exported source file %q\n%s", f, out)
+	}
+	if _, err := camera.LoadSources(cfg.Sources); err != nil {
+		t.Errorf("exported sources do not load: %v", err)
+	}
+}
+
+func TestCLIAddCountOneWithIP(t *testing.T) {
+	apiURL := startDaemon(t, "cameras: [{name: gate, count: 2}]\n")
+	out := mustRun(t, "add", "gate", "--count", "1", "--ip", "172.30.1.9", "--api", apiURL)
+	if got := firstColumn(out); !slices.Equal(got, []string{"gate-03"}) {
+		t.Errorf("add printed %v", got)
+	}
+	var d api.CameraDetail
+	if err := json.Unmarshal([]byte(mustRun(t, "status", "gate-03", "-o", "json", "--api", apiURL)), &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.IP != "172.30.1.9" {
+		t.Errorf("gate-03 ip = %q", d.IP)
+	}
+}
+
+func TestCLIRemovePartialFailure(t *testing.T) {
+	// The API removed some cameras before failing: they are still printed.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(api.Error{Error: "boom", Removed: []string{"g-1", "g-2"}})
+	}))
+	defer srv.Close()
+	for _, args := range [][]string{{"remove", "g-*"}, {"remove", "--all"}} {
+		r := camsim(t, "", append(args, "--api", srv.URL)...)
+		if r.code != exitError || !strings.Contains(r.stderr, "boom") {
+			t.Errorf("%v: %+v", args, r)
+		}
+		if got := firstColumn(r.stdout); !slices.Equal(got, []string{"g-1", "g-2"}) {
+			t.Errorf("%v printed %v", args, got)
+		}
 	}
 }
 

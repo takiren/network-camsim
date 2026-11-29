@@ -64,19 +64,18 @@ processed.`,
 					fmt.Fprintln(out, a)
 					continue
 				}
+				// On a partial failure, names lists the cameras removed anyway.
 				names, err := c.RemoveMatching(ctx, a)
-				if err != nil {
-					if errors.Is(err, client.ErrUnreachable) {
-						return err
-					}
-					errs = append(errs, err)
-					continue
-				}
-				if len(names) == 0 {
-					errs = append(errs, fmt.Errorf("no cameras match %q", a))
-				}
 				for _, n := range names {
 					fmt.Fprintln(out, n)
+				}
+				switch {
+				case errors.Is(err, client.ErrUnreachable):
+					return err
+				case err != nil:
+					errs = append(errs, err)
+				case len(names) == 0:
+					errs = append(errs, fmt.Errorf("no cameras match %q", a))
 				}
 			}
 			return errors.Join(errs...)

@@ -72,8 +72,10 @@ document with a single cameras: key. Use -f - to read standard input.`,
 					if count < 1 || count > config.MaxCount {
 						return usagef("--count must be between 1 and %d", config.MaxCount)
 					}
-					if ip != "" {
-						return usagef("--ip cannot be combined with --count")
+					// As in the configuration file, a fixed IP is fine for
+					// a single camera (e.g. gate-11 after gate-01..10).
+					if ip != "" && count > 1 {
+						return usagef("--ip cannot be combined with --count greater than 1")
 					}
 					spec.Count = &count
 				case len(args) == 0:
@@ -131,7 +133,7 @@ document with a single cameras: key. Use -f - to read standard input.`,
 	f.StringVarP(&file, "file", "f", "", "add the cameras listed in a YAML file (- for standard input)")
 	f.IntVar(&count, "count", 0, "add N cameras NAME-01..NAME-N, continuing the existing numbering")
 	f.StringVar(&source, "source", "", "media source (default: defaults.source)")
-	f.StringVar(&ip, "ip", "", "fixed IP address (ip mode)")
+	f.StringVar(&ip, "ip", "", "fixed IP address (ip mode; not with --count > 1)")
 	f.StringVar(&user, "user", "", "user for authentication (default: defaults.auth)")
 	f.StringVar(&password, "password", "", "password for authentication (default: defaults.auth)")
 	f.BoolVar(&noAuth, "no-auth", false, "disable authentication")
