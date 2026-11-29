@@ -48,7 +48,8 @@ type Snapshot struct {
 	// faults (runtime wins per kind). Faults.Disconnect is always nil; see
 	// DisconnectSeq.
 	Faults Set
-	// DisconnectSeq counts the disconnect events that have fired so far.
+	// DisconnectSeq counts the disconnect events that have fired so far. It
+	// never decreases.
 	// A consumer remembers the last value it acted on and drops its
 	// sessions whenever the value grows.
 	DisconnectSeq uint64
@@ -75,6 +76,9 @@ type State struct {
 	mu                 sync.Mutex
 	runtime            map[Kind]runtimeEntry
 	runtimeDisconnects uint64
+	// pastDisconnects counts disconnects fired by replaced scenarios, so
+	// that DisconnectSeq never decreases across SetScenario.
+	pastDisconnects uint64
 	scenario           Scenario
 	scenarioStart      time.Time
 	changed            chan struct{}
@@ -166,6 +170,8 @@ func (s *State) SetScenario(sc Scenario) error {
 	sc.Steps = slices.Clone(sc.Steps)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Fold the disconnects fired so far by the old scenario into the base.
+	s.pastDisconnects = s.refreshLocked().DisconnectSeq - s.runtimeDisconnects
 	s.scenario = sc
 	s.scenarioStart = s.clock.Now()
 	s.refreshLocked()
@@ -225,7 +231,7 @@ func (s *State) refreshLocked() *Snapshot {
 		eff     Set
 		sources = make(map[Kind]Active)
 		next    time.Time
-		seq     = s.runtimeDisconnects
+		seq     = s.runtimeDisconnects + s.pastDisconnects
 	)
 	earliest := func(t time.Time) {
 		if !t.IsZero() && t.After(now) && (next.IsZero() || t.Before(next)) {

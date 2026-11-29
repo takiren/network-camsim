@@ -343,3 +343,31 @@ func TestConcurrentAccess(_ *testing.T) {
 	})
 	wg.Wait()
 }
+
+func TestDisconnectSeqMonotonicAcrossSetScenario(t *testing.T) {
+	s, _ := newTestState()
+	sc := Scenario{Steps: []Step{{Set: Set{Disconnect: &Disconnect{}}}}}
+	if err := s.SetScenario(sc); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Snapshot().DisconnectSeq; got != 1 {
+		t.Fatalf("seq=%d", got)
+	}
+	// Setting it again fires a second disconnect and notifies.
+	ch := s.Changed()
+	_ = s.SetScenario(sc)
+	if got := s.Snapshot().DisconnectSeq; got != 2 {
+		t.Fatalf("seq=%d", got)
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatal("Changed not closed")
+	}
+	// Stopping the scenario must not decrease the sequence.
+	_ = s.Inject(Injection{Set: Set{Disconnect: &Disconnect{}}})
+	_ = s.SetScenario(Scenario{})
+	if got := s.Snapshot().DisconnectSeq; got != 3 {
+		t.Fatalf("seq=%d", got)
+	}
+}
