@@ -106,9 +106,14 @@ func NewManager(sources map[string]SourceSpec, strategy Strategy, opts ...Option
 	return m
 }
 
-// Add starts a camera. The name must not be in use and the source must be
-// one of the manager's sources.
+// Add starts a camera. The name must be valid (config.ValidateName) and not
+// in use, and the source must be one of the manager's sources.
 func (m *Manager) Add(cfg config.ResolvedCamera) (*Camera, error) {
+	// The name becomes part of the RTSP path (and later a host name), so
+	// check it even though config.ResolveCamera already does.
+	if err := config.ValidateName(cfg.Name); err != nil {
+		return nil, err
+	}
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 

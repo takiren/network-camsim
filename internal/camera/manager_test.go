@@ -239,3 +239,18 @@ func TestPathOptionsFromConfig(t *testing.T) {
 		t.Errorf("udp only: options = %+v", o)
 	}
 }
+
+func TestAddRejectsInvalidNames(t *testing.T) {
+	m, _ := newTestManager(t)
+	for _, name := range []string{"", "Cam", "a/b", "-x", "a b", "a..b"} {
+		if _, err := m.Add(cam(name, "a")); err == nil {
+			t.Errorf("Add(%q) succeeded", name)
+		}
+	}
+	if n := len(m.List()); n != 0 {
+		t.Errorf("%d cameras added", n)
+	}
+	if got := m.runningSources(); len(got) != 0 {
+		t.Errorf("sources started: %v", got)
+	}
+}
