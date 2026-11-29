@@ -7,7 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strings"
+	pathpkg "path"
 	"time"
 )
 
@@ -280,8 +280,9 @@ func localIPv4(r *http.Request) string {
 }
 
 // lookupAction finds the handler of an action. Requests whose action element
-// has no namespace are resolved by URL path (".../media_service" means
-// Media, anything else Device) to tolerate sloppy clients.
+// has no namespace are resolved by the last element of the URL path
+// ("media_service" means Media, anything else Device) to tolerate sloppy
+// clients.
 func lookupAction(ns, local, path string) (Service, *actionDef) {
 	switch ns {
 	case nsDevice:
@@ -289,7 +290,7 @@ func lookupAction(ns, local, path string) (Service, *actionDef) {
 	case nsMedia:
 		return ServiceMedia, mediaActions[local]
 	case "":
-		if strings.Contains(path, "media") {
+		if pathpkg.Base(path) == "media_service" {
 			return ServiceMedia, mediaActions[local]
 		}
 		return ServiceDevice, deviceActions[local]

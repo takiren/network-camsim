@@ -301,6 +301,24 @@ func TestFaults(t *testing.T) {
 	}
 }
 
+func TestNoNamespaceAction(t *testing.T) {
+	// path mode: the camera name may contain "media".
+	mux := http.NewServeMux()
+	mux.Handle("/onvif/media-room/", onvif.NewHandler(&testDevice{noAuth: true}, onvif.Options{}))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	for _, tc := range []struct{ path, body, resp string }{
+		{"/onvif/media-room/device_service", `<GetServiceCapabilities/>`, "tds:GetServiceCapabilitiesResponse"},
+		{"/onvif/media-room/media_service", `<GetServiceCapabilities/>`, "trt:GetServiceCapabilitiesResponse"},
+		{"/onvif/media-room/device_service", `<GetDeviceInformation/>`, "tds:GetDeviceInformationResponse"},
+	} {
+		r := soap12(t, srv.URL+tc.path, "", tc.body)
+		if r.status != 200 || r.env.find("s12:Body", tc.resp) == nil {
+			t.Errorf("%s %s: status %d\n%s", tc.path, tc.body, r.status, r.raw)
+		}
+	}
+}
+
 func TestMalformedRequests(t *testing.T) {
 	dsvc, _ := noAuthServer(t)
 
