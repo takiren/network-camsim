@@ -74,6 +74,14 @@ func TestReplayAfterClockOffsetChange(t *testing.T) {
 	}
 }
 
+func TestIsNC(t *testing.T) {
+	for s, want := range map[string]bool{"00000001": true, "0000000a": true, "1": false, "0000000g": false, "": false} {
+		if got := isNC(s); got != want {
+			t.Errorf("isNC(%q) = %v, want %v", s, got, want)
+		}
+	}
+}
+
 func TestParseDigestParams(t *testing.T) {
 	got := parseDigestParams(`username="ad\"min", realm="camsim", nc=00000001, qop=auth, uri="/a,b"`)
 	want := map[string]string{"username": `ad"min`, "realm": "camsim", "nc": "00000001", "qop": "auth", "uri": "/a,b"}

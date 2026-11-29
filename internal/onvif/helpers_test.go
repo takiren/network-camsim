@@ -212,7 +212,8 @@ func digestAuthorization(challenge, pass, uri string) string {
 }
 
 // digestAuthorizationOpts is digestAuthorization with a realm, leaving out
-// the named parameters (e.g. "nc", "cnonce") from the header.
+// the named parameters (e.g. "nc", "cnonce") from the header and hashing
+// them as empty strings.
 func digestAuthorizationOpts(challenge, realm, pass, uri string, omit ...string) string {
 	const user, method = "admin", http.MethodPost
 	m := digestNonceRE.FindStringSubmatch(challenge)
@@ -225,6 +226,13 @@ func digestAuthorizationOpts(challenge, realm, pass, uri string, omit ...string)
 	ha2 := h(method + ":" + uri)
 	cnonce := "0a4f113b"
 	nc := "00000001"
+	// An omitted parameter is hashed as empty, like a server would.
+	if slices.Contains(omit, "cnonce") {
+		cnonce = ""
+	}
+	if slices.Contains(omit, "nc") {
+		nc = ""
+	}
 	resp := h(strings.Join([]string{ha1, nonce, nc, cnonce, "auth", ha2}, ":"))
 	q := func(v string) string {
 		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(v) + `"`

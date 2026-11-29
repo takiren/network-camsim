@@ -247,6 +247,10 @@ func (a *authenticator) checkDigest(r *http.Request, params string, cred Credent
 	var want string
 	switch p["qop"] {
 	case "auth":
+		// RFC 7616: nc (8 hex digits) and cnonce are mandatory with qop.
+		if !isNC(p["nc"]) || p["cnonce"] == "" {
+			return authBadDigest
+		}
 		want = md5hex(strings.Join([]string{ha1, p["nonce"], p["nc"], p["cnonce"], "auth", ha2}, ":"))
 	case "":
 		want = md5hex(ha1 + ":" + p["nonce"] + ":" + ha2)
@@ -302,6 +306,15 @@ func parseDigestParams(s string) map[string]string {
 		}
 		out[key] = val
 	}
+}
+
+// isNC reports whether s is a nonce count: exactly 8 hex digits.
+func isNC(s string) bool {
+	if len(s) != 8 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
 }
 
 func md5hex(s string) string {

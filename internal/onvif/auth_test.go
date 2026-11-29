@@ -169,6 +169,13 @@ func TestHTTPDigest(t *testing.T) {
 		t.Errorf("fault = %q", got)
 	}
 
+	for _, omit := range [][]string{{"nc"}, {"cnonce"}, {"nc", "cnonce"}} {
+		h := digestAuthorizationOpts(challenge, "camsim", "pw", "/onvif/media_service", omit...)
+		if r := post(t, msvc, ct, body, http.Header{"Authorization": {h}}); r.status != http.StatusUnauthorized {
+			t.Errorf("qop=auth without %v: status %d, want 401", omit, r.status)
+		}
+	}
+
 	forged := digestAuthorization(`Digest nonce="Zm9yZ2Vk"`, "pw", "/onvif/media_service")
 	if r := post(t, msvc, ct, body, http.Header{"Authorization": {forged}}); r.status != http.StatusUnauthorized {
 		t.Errorf("forged nonce: status %d", r.status)
