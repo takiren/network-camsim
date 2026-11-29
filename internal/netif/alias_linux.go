@@ -1,0 +1,274 @@
+//go:build linux
+
+package netif
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
+)
+
+// labelSuffix is appended to the interface name to form the IFA_LABEL of
+// the aliases this package adds (e.g. "eth0:cs"). The label lets Cleanup
+// recognize aliases left behind by a previous run.
+const labelSuffix = ":cs"
+
+// maxLabelLen is the maximum IPv4 address label length (IFNAMSIZ - 1).
+const maxLabelLen = 15
+
+// dumpRetries is how many times an interrupted address dump is retried.
+const dumpRetries = 5
+
+// AliasManager adds and removes IP aliases inside a camera IP pool on one
+// network interface. All operations only ever touch IPv4 addresses that are
+// usable addresses of the pool (see [Pool]); addresses outside the pool are
+// never modified.
+//
+// Operations are idempotent: adding an alias that already exists or removing
+// one that does not exist succeeds. The interface is looked up by name on
+// every call, so an AliasManager survives the interface being recreated.
+//
+// Choosing the alias prefix length: the kernel treats an address as a
+// "secondary" of an earlier address with the same prefix length in the same
+// subnet, and (unless net.ipv4.conf.<if>.promote_secondaries=1) deleting the
+// primary also deletes all its secondaries. Use either /32 aliases, or the
+// prefix length of the interface's own subnet (e.g. /16 for eth0 at
+// 172.30.0.10/16, so the aliases become secondaries of the interface's
+// address). Avoid using the pool's prefix length when the pool is not the
+// interface's subnet: the first alias would become the primary of the others.
+//
+// The Linux implementation requires CAP_NET_ADMIN for Add, Remove and Cleanup.
+type AliasManager struct {
+	ifname string
+	pool   *Pool // only used for Contains; never allocated from
+	label  string
+}
+
+// NewAliasManager returns a manager for aliases in pool on the interface
+// named ifname. The interface must exist. pool follows the same rules as
+// [NewPool].
+func NewAliasManager(ifname string, pool netip.Prefix) (*AliasManager, error) {
+	p, err := NewPool(pool)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := netlink.LinkByName(ifname); err != nil {
+		return nil, fmt.Errorf("netif: interface %q: %w", ifname, err)
+	}
+	m := &AliasManager{ifname: ifname, pool: p}
+	// Interface names longer than 12 characters leave no room for the
+	// suffix; aliases are then added without a label (see isProtected).
+	if l := ifname + labelSuffix; len(l) <= maxLabelLen {
+		m.label = l
+	}
+	return m, nil
+}
+
+// Add adds addr (e.g. 172.30.1.5/32) to the interface. addr.Addr() must be
+// a usable address of the pool, otherwise an error wrapping [ErrOutOfPool]
+// is returned. Adding an alias that already exists is not an error.
+func (m *AliasManager) Add(addr netip.Prefix) error {
+	if err := m.checkAlias(addr); err != nil {
+		return err
+	}
+	link, err := m.link()
+	if err != nil {
+		return err
+	}
+	a := &netlink.Addr{IPNet: prefixToIPNet(addr), Label: m.label}
+	if err := netlink.AddrAdd(link, a); err != nil && !errors.Is(err, unix.EEXIST) {
+		return fmt.Errorf("netif: add %v to %s: %w", addr, m.ifname, err)
+	}
+	return nil
+}
+
+// Remove removes addr from the interface. addr.Addr() must be a usable
+// address of the pool, otherwise an error wrapping [ErrOutOfPool] is
+// returned. Removing an alias that does not exist is not an error.
+//
+// If addr is a primary address that has secondaries (see [AliasManager]),
+// the kernel would delete them too, so Remove refuses and returns an error
+// wrapping [ErrHasSecondaries].
+func (m *AliasManager) Remove(addr netip.Prefix) error {
+	if err := m.checkAlias(addr); err != nil {
+		return err
+	}
+	link, err := m.link()
+	if err != nil {
+		return err
+	}
+	addrs, err := addrList(link)
+	if err != nil {
+		return fmt.Errorf("netif: list addresses of %s: %w", m.ifname, err)
+	}
+	i := slices.IndexFunc(addrs, func(a netlink.Addr) bool { return toPrefix(a) == addr })
+	if i < 0 {
+		return nil
+	}
+	if s := secondariesOf(addrs, addrs[i]); len(s) > 0 {
+		return fmt.Errorf("%w: removing %v from %s would also remove %v", ErrHasSecondaries, addr, m.ifname, s)
+	}
+	return m.del(link, addr)
+}
+
+// List returns the aliases currently on the interface that Cleanup would
+// remove: IPv4 addresses that are usable addresses of the pool, excluding
+// protected ones (see [AliasManager.Cleanup]).
+func (m *AliasManager) List() ([]netip.Prefix, error) {
+	link, err := m.link()
+	if err != nil {
+		return nil, err
+	}
+	addrs, err := addrList(link)
+	if err != nil {
+		return nil, fmt.Errorf("netif: list addresses of %s: %w", m.ifname, err)
+	}
+	var out []netip.Prefix
+	for _, a := range addrs {
+		if m.isCandidate(a) {
+			out = append(out, toPrefix(a))
+		}
+	}
+	return out, nil
+}
+
+// Cleanup removes stale aliases inside the pool, typically left behind by
+// a previous run that did not shut down cleanly. It returns the aliases it
+// removed. It is meant to be called once at startup, before any Add.
+//
+// Cleanup never touches addresses outside the pool. Inside the pool it also
+// leaves alone:
+//   - addresses that look like the interface's own address: a primary
+//     (non-secondary) address that does not carry this package's label;
+//   - a primary address whose removal would also remove secondaries outside
+//     the pool.
+//
+// Secondaries are removed before primaries so that removing a primary never
+// cascades to an in-pool alias that was still to be processed.
+func (m *AliasManager) Cleanup() ([]netip.Prefix, error) {
+	link, err := m.link()
+	if err != nil {
+		return nil, err
+	}
+	var removed []netip.Prefix
+	for _, wantSecondary := range []bool{true, false} {
+		addrs, err := addrList(link)
+		if err != nil {
+			return removed, fmt.Errorf("netif: list addresses of %s: %w", m.ifname, err)
+		}
+		for _, a := range addrs {
+			if !m.isCandidate(a) || isSecondary(a) != wantSecondary {
+				continue
+			}
+			if len(secondariesOf(addrs, a)) > 0 {
+				// Only out-of-pool secondaries can remain at this point.
+				continue
+			}
+			p := toPrefix(a)
+			if err := m.del(link, p); err != nil {
+				return removed, err
+			}
+			removed = append(removed, p)
+		}
+	}
+	return removed, nil
+}
+
+// checkAlias validates an alias passed to Add or Remove.
+func (m *AliasManager) checkAlias(addr netip.Prefix) error {
+	if !addr.IsValid() || !addr.Addr().Is4() || !m.pool.Contains(addr.Addr()) {
+		return fmt.Errorf("%w: %v not usable in %v", ErrOutOfPool, addr, m.pool.Prefix())
+	}
+	return nil
+}
+
+// isCandidate reports whether a is an in-pool alias that Cleanup may remove.
+func (m *AliasManager) isCandidate(a netlink.Addr) bool {
+	p := toPrefix(a)
+	return p.IsValid() && m.pool.Contains(p.Addr()) && !m.isProtected(a)
+}
+
+// isProtected reports whether a looks like the interface's own address: a
+// primary address without this package's label.
+func (m *AliasManager) isProtected(a netlink.Addr) bool {
+	ours := m.label != "" && a.Label == m.label
+	return !ours && !isSecondary(a)
+}
+
+func (m *AliasManager) link() (netlink.Link, error) {
+	link, err := netlink.LinkByName(m.ifname)
+	if err != nil {
+		return nil, fmt.Errorf("netif: interface %q: %w", m.ifname, err)
+	}
+	return link, nil
+}
+
+func (m *AliasManager) del(link netlink.Link, addr netip.Prefix) error {
+	err := netlink.AddrDel(link, &netlink.Addr{IPNet: prefixToIPNet(addr)})
+	if err != nil && !errors.Is(err, unix.EADDRNOTAVAIL) {
+		return fmt.Errorf("netif: remove %v from %s: %w", addr, m.ifname, err)
+	}
+	return nil
+}
+
+// addrList returns the IPv4 addresses of link, retrying interrupted dumps.
+func addrList(link netlink.Link) ([]netlink.Addr, error) {
+	var err error
+	for range dumpRetries {
+		var addrs []netlink.Addr
+		addrs, err = netlink.AddrList(link, netlink.FAMILY_V4)
+		if !errors.Is(err, netlink.ErrDumpInterrupted) {
+			return addrs, err
+		}
+	}
+	return nil, err
+}
+
+func isSecondary(a netlink.Addr) bool { return a.Flags&unix.IFA_F_SECONDARY != 0 }
+
+// secondariesOf returns the secondaries of a if a is a primary address: the
+// secondary addresses with the same prefix length in a's subnet.
+func secondariesOf(addrs []netlink.Addr, a netlink.Addr) []netip.Prefix {
+	if isSecondary(a) {
+		return nil
+	}
+	pa := toPrefix(a)
+	var out []netip.Prefix
+	for _, b := range addrs {
+		pb := toPrefix(b)
+		if isSecondary(b) && pb.Bits() == pa.Bits() && pa.Masked().Contains(pb.Addr()) {
+			out = append(out, pb)
+		}
+	}
+	return out
+}
+
+// toPrefix converts a netlink address to a netip.Prefix such as
+// 172.30.1.5/24. It returns the zero Prefix if a is not IPv4.
+func toPrefix(a netlink.Addr) netip.Prefix {
+	if a.IPNet == nil {
+		return netip.Prefix{}
+	}
+	ip, ok := netip.AddrFromSlice(a.IP)
+	if !ok {
+		return netip.Prefix{}
+	}
+	ones, bits := a.Mask.Size()
+	ip = ip.Unmap()
+	if !ip.Is4() || bits != 32 {
+		return netip.Prefix{}
+	}
+	return netip.PrefixFrom(ip, ones)
+}
+
+func prefixToIPNet(p netip.Prefix) *net.IPNet {
+	return &net.IPNet{
+		IP:   net.IP(p.Addr().AsSlice()),
+		Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen()),
+	}
+}
