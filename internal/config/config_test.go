@@ -345,6 +345,78 @@ func TestParseAPIPortConflict(t *testing.T) {
 	}
 }
 
+func TestParseReportsDefaultSourceOnce(t *testing.T) {
+	const srcs = "version: 1\nsources:\n  s: {file: a.h264, fps: 1}\n"
+	tests := []struct {
+		name string
+		doc  string
+		want []string // each must appear exactly once
+		nots []string // must not appear
+	}{
+		{
+			"unknown defaults.source inherited by 100 cameras",
+			srcs + "defaults: {source: nope}\ncameras:\n  - name: gate\n    count: 100\n  - name: x\n",
+			[]string{`defaults.source: unknown source "nope"`},
+			[]string{`camera "gate-01"`, `camera "x"`},
+		},
+		{
+			"own unknown source still reported per camera",
+			srcs + "defaults: {source: nope}\ncameras:\n  - name: a\n    source: bad\n",
+			[]string{`defaults.source: unknown source "nope"`, `camera "a": unknown source "bad"`},
+			nil,
+		},
+		{
+			"own valid source with bad defaults",
+			srcs + "defaults: {source: nope}\ncameras:\n  - name: a\n    source: s\n",
+			[]string{`defaults.source: unknown source "nope"`},
+			[]string{`camera "a"`},
+		},
+		{
+			"missing source summarized",
+			srcs + "cameras:\n  - name: gate\n    count: 3\n  - name: x\n  - name: y\n    source: s\n",
+			[]string{"4 camera(s) have no source specified"},
+			[]string{`camera "gate-01"`, `camera "x"`, `camera "y"`},
+		},
+		{
+			"empty defaults.source",
+			srcs + "defaults: {source: \"\"}\ncameras:\n  - name: a\n",
+			[]string{"defaults.source: must not be empty", "1 camera(s) have no source specified"},
+			[]string{`camera "a"`},
+		},
+		{
+			"own empty source reported per camera",
+			srcs + "defaults: {source: s}\ncameras:\n  - name: a\n    source: \"\"\n",
+			[]string{`camera "a": no source specified`},
+			[]string{"camera(s)"},
+		},
+		{
+			"unknown defaults.source without cameras",
+			srcs + "defaults: {source: nope}\n",
+			[]string{`defaults.source: unknown source "nope"`},
+			nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte(tt.doc))
+			if err == nil {
+				t.Fatal("Parse() error = nil")
+			}
+			msg := err.Error()
+			for _, w := range tt.want {
+				if n := strings.Count(msg, w); n != 1 {
+					t.Errorf("%q appears %d times in error:\n%s", w, n, msg)
+				}
+			}
+			for _, w := range tt.nots {
+				if strings.Contains(msg, w) {
+					t.Errorf("error unexpectedly contains %q:\n%s", w, msg)
+				}
+			}
+		})
+	}
+}
+
 func TestParseReportsAllErrors(t *testing.T) {
 	doc := base + `network: {mode: ip}
 cameras:

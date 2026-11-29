@@ -83,12 +83,7 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	if src := c.Defaults.Source; src != nil {
-		if _, ok := c.Sources[*src]; !ok {
-			add("defaults.source: unknown source %q", *src)
-		}
-	}
-
+	// ResolveCameras also checks defaults.source.
 	if _, err := c.ResolveCameras(); err != nil {
 		errs = append(errs, err)
 	}

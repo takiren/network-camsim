@@ -58,12 +58,24 @@ type Device struct {
 
 // ResolveCameras expands every entry of c.Cameras (count), merges each camera
 // with c.Defaults and validates the resulting set. Cameras are returned in
-// file order.
+// file order. A problem with defaults.source is reported once rather than
+// once per camera inheriting it.
 func (c *Config) ResolveCameras() ([]ResolvedCamera, error) {
 	var (
-		cams []ResolvedCamera
-		errs []error
+		cams    []ResolvedCamera
+		errs    []error
+		missing int // cameras without any source
 	)
+	defSrc := c.Defaults.Source
+	switch {
+	case defSrc == nil:
+	case *defSrc == "":
+		errs = append(errs, errors.New("defaults.source: must not be empty"))
+	default:
+		if _, ok := c.Sources[*defSrc]; !ok {
+			errs = append(errs, fmt.Errorf("defaults.source: unknown source %q", *defSrc))
+		}
+	}
 	for i, spec := range c.Cameras {
 		names, err := ExpandNames(spec)
 		if err != nil {
@@ -74,14 +86,20 @@ func (c *Config) ResolveCameras() ([]ResolvedCamera, error) {
 			errs = append(errs, fmt.Errorf("cameras[%d] (%s): ip cannot be combined with count > 1", i, spec.Name))
 			continue
 		}
+		if spec.Source == nil && (defSrc == nil || *defSrc == "") {
+			missing += len(names)
+		}
 		for _, name := range names {
-			cam, err := c.ResolveCamera(name, spec)
+			cam, err := c.resolveCamera(name, spec, false)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("cameras[%d]: %w", i, err))
 				continue
 			}
 			cams = append(cams, cam)
 		}
+	}
+	if missing > 0 {
+		errs = append(errs, fmt.Errorf("%d camera(s) have no source specified (set source or defaults.source)", missing))
 	}
 	if err := c.ValidateCameras(cams); err != nil {
 		errs = append(errs, err)
@@ -99,6 +117,13 @@ func (c *Config) ResolveCameras() ([]ResolvedCamera, error) {
 // credentials, fixed IP inside the pool); checks across cameras are done by
 // ValidateCameras.
 func (c *Config) ResolveCamera(name string, spec CameraSpec) (ResolvedCamera, error) {
+	return c.resolveCamera(name, spec, true)
+}
+
+// resolveCamera implements ResolveCamera. When checkInherited is false, a
+// missing or unknown source inherited from defaults is not reported, because
+// the caller (ResolveCameras) reports it once for all cameras.
+func (c *Config) resolveCamera(name string, spec CameraSpec, checkInherited bool) (ResolvedCamera, error) {
 	var errs []error
 	if err := ValidateName(name); err != nil {
 		errs = append(errs, err)
@@ -106,11 +131,14 @@ func (c *Config) ResolveCamera(name string, spec CameraSpec) (ResolvedCamera, er
 	s := mergeSettings(c.Defaults, spec.CameraSettings)
 	cam := ResolvedCamera{Name: name}
 
+	checkSource := checkInherited || spec.Source != nil
 	switch {
 	case s.Source == nil || *s.Source == "":
-		errs = append(errs, errors.New("no source specified (set source or defaults.source)"))
+		if checkSource {
+			errs = append(errs, errors.New("no source specified (set source or defaults.source)"))
+		}
 	default:
-		if _, ok := c.Sources[*s.Source]; !ok {
+		if _, ok := c.Sources[*s.Source]; !ok && checkSource {
 			errs = append(errs, fmt.Errorf("unknown source %q", *s.Source))
 		}
 		cam.Source = *s.Source
