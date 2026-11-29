@@ -127,7 +127,7 @@ func TestRequests(t *testing.T) {
 func TestAddCamerasBody(t *testing.T) {
 	var body []byte
 	c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/cameras" || r.Header.Get("Content-Type") != "application/json" {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/cameras" || r.Header.Get("Content-Type") != "application/yaml" {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
@@ -152,9 +152,6 @@ func TestAddCamerasBody(t *testing.T) {
 	if err != nil || len(added) != 1 {
 		t.Fatalf("AddCameras = %v, %v", added, err)
 	}
-	if !json.Valid(body) {
-		t.Fatalf("body is not JSON: %s", body)
-	}
 	// The server decodes the body as the configuration file does.
 	var back []config.CameraSpec
 	if err := yaml.UnmarshalWithOptions(body, &back, yaml.DisallowUnknownField()); err != nil {
@@ -172,6 +169,42 @@ func TestAddCamerasBody(t *testing.T) {
 	}
 	if !back[1].Auth.Disabled || back[1].IP != "10.0.0.5" || back[1].Count != nil {
 		t.Errorf("decoded %s as %+v", body, back[1])
+	}
+}
+
+func TestAddCamerasKeepsStrings(t *testing.T) {
+	// Values YAML or JSON could take for numbers, booleans or null must reach
+	// the server as the strings they are.
+	var body []byte
+	c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		writeJSON(w, http.StatusCreated, api.CameraList{})
+	})
+	for _, pw := range []string{".inf", "-.Inf", ".NaN", "123", "0x1f", "yes", "null", "~", "", "a: b", "- x", "'q'", `"dq"`, "#c"} {
+		p := pw
+		if _, err := c.AddCameras(t.Context(), []config.CameraSpec{{Name: "x", CameraSettings: config.CameraSettings{Auth: &config.AuthSpec{Password: &p}}}}); err != nil {
+			t.Errorf("password %q: %v", pw, err)
+			continue
+		}
+		var back []config.CameraSpec
+		if err := yaml.UnmarshalWithOptions(body, &back, yaml.DisallowUnknownField()); err != nil {
+			t.Errorf("password %q: decode %s: %v", pw, body, err)
+			continue
+		}
+		if len(back) != 1 || back[0].Auth == nil || back[0].Auth.Password == nil || *back[0].Auth.Password != pw {
+			t.Errorf("password %q: sent %s", pw, body)
+		}
+	}
+}
+
+func TestRemoveMatchingPartialFailure(t *testing.T) {
+	c := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusInternalServerError, api.Error{Error: "boom", Removed: []string{"g-1"}})
+	})
+	removed, err := c.RemoveMatching(t.Context(), "g-*")
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Message != "boom" || !slices.Equal(removed, []string{"g-1"}) {
+		t.Errorf("RemoveMatching = %v, %v", removed, err)
 	}
 }
 

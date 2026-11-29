@@ -419,7 +419,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
 	}
 	s.mu.Unlock()
 
-	data, err := yaml.Marshal(out)
+	data, err := config.Marshal(out)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Errorf("encode config: %w", err))
 		return

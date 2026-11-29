@@ -490,6 +490,20 @@ func TestConfigExportOmitsCount(t *testing.T) {
 	}
 }
 
+func TestConfigExportQuotesStrings(t *testing.T) {
+	srv, _, _ := newTestServer(t, "")
+	decode[CameraList](t, do(t, srv, "POST", "/api/v1/cameras", `[{"name": "x", "auth": {"password": ".inf"}, "device": {"model": "null"}}]`), http.StatusCreated)
+	r := do(t, srv, "GET", "/api/v1/config", "")
+	cfg, err := config.Parse(r.body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := cfg.Cameras[len(cfg.Cameras)-1]
+	if *last.Auth.Password != ".inf" || *last.Device.Model != "null" {
+		t.Errorf("exported %q / %q:\n%s", *last.Auth.Password, *last.Device.Model, r.body)
+	}
+}
+
 func TestFaultNotImplemented(t *testing.T) {
 	srv, _, _ := newTestServer(t, "")
 	decode[Error](t, do(t, srv, "PUT", "/api/v1/cameras/gate-01/fault", `{}`), http.StatusNotImplemented)

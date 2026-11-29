@@ -14,8 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/goccy/go-yaml"
-
 	"github.com/takiren/network-camsim/internal/api"
 	"github.com/takiren/network-camsim/internal/config"
 )
@@ -39,6 +37,9 @@ var ErrUnreachable = errors.New("cannot connect to the camsim API")
 type APIError struct {
 	StatusCode int
 	Message    string
+	// Removed lists the cameras removed anyway by a failed
+	// DELETE /api/v1/cameras?match=<glob>.
+	Removed []string
 }
 
 func (e *APIError) Error() string {
@@ -112,10 +113,14 @@ func (c *Client) Camera(ctx context.Context, name string) (*api.CameraDetail, er
 
 // AddCameras adds the cameras described by specs (configuration file
 // format, count allowed) and returns the cameras that were added.
+//
+// The body is sent as YAML (config.Marshal): the spec types define their
+// encoding for YAML only (auth: none, raw faults), and a detour through JSON
+// would turn values such as the password ".inf" into numbers.
 func (c *Client) AddCameras(ctx context.Context, specs []config.CameraSpec) ([]api.Camera, error) {
-	body, err := specsJSON(specs)
+	body, err := config.Marshal(specs)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("encode cameras: %w", err)
 	}
 	var l api.CameraList
 	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/cameras", nil, body, &l); err != nil {
@@ -131,11 +136,16 @@ func (c *Client) RemoveCamera(ctx context.Context, name string) error {
 }
 
 // RemoveMatching removes every camera whose name matches the glob pattern
-// and returns their names (possibly none).
+// and returns their names (possibly none). When the API fails part way, it
+// returns the cameras that were removed anyway together with the error.
 func (c *Client) RemoveMatching(ctx context.Context, pattern string) ([]string, error) {
 	var r api.Removed
 	q := url.Values{"match": {pattern}}
 	if err := c.doJSON(ctx, http.MethodDelete, "/api/v1/cameras", q, nil, &r); err != nil {
+		var ae *APIError
+		if errors.As(err, &ae) {
+			return ae.Removed, err
+		}
 		return nil, err
 	}
 	return r.Removed, nil
@@ -153,25 +163,6 @@ func (c *Client) Config(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
 	return data, nil
-}
-
-// specsJSON encodes specs as JSON in the configuration file format. The
-// spec types define their encoding for YAML only (auth: none, raw faults),
-// so they go through YAML first.
-func specsJSON(specs []config.CameraSpec) ([]byte, error) {
-	y, err := yaml.Marshal(specs)
-	if err != nil {
-		return nil, fmt.Errorf("encode cameras: %w", err)
-	}
-	var v any
-	if err := yaml.Unmarshal(y, &v); err != nil {
-		return nil, fmt.Errorf("encode cameras: %w", err)
-	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil, fmt.Errorf("encode cameras: %w", err)
-	}
-	return b, nil
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, q url.Values, body []byte, out any) error {
@@ -201,7 +192,7 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 		return nil, err
 	}
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", "application/yaml")
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.hc.Do(req)
@@ -213,13 +204,13 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	msg := strings.TrimSpace(string(data))
+	ae := &APIError{StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(data))}
 	var e api.Error
 	if json.Unmarshal(data, &e) == nil && e.Error != "" {
-		msg = e.Error
+		ae.Message, ae.Removed = e.Error, e.Removed
 	}
-	if msg == "" {
-		msg = http.StatusText(resp.StatusCode)
+	if ae.Message == "" {
+		ae.Message = http.StatusText(resp.StatusCode)
 	}
-	return nil, &APIError{StatusCode: resp.StatusCode, Message: msg}
+	return nil, ae
 }
