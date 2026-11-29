@@ -1,0 +1,477 @@
+# network-camsim 設計メモ
+
+ステータス: Draft (2026-11-29)
+
+## 1. 目的とスコープ
+
+ネットワークカメラの実機を多数並べられない開発環境向けに、**仮想カメラを任意の台数だけ立ち上げられるシミュレータ** を作る。
+
+### やること (Goals)
+
+- RTSP でストリームを提供し、RTP/RTCP で H.264 映像を配信する
+- ONVIF (Profile S 相当の最小サブセット) で、デバイス情報の取得とストリーム URI の取得に応答する
+- 1 台ごとに独立したアドレス (IP) を持たせ、実機と同じ見え方にする
+- CLI からカメラの追加・削除・状態確認を行う (`status` / `add` / `remove`)。複数台まとめての追加にも対応する
+- 設定ファイルで、起動時に立ち上げるカメラを定義する
+- グローバル設定 + カメラ単位のオーバーライド (認証・映像ソース・デバイス情報・障害設定)
+- 障害シミュレーション (オフライン、フリーズ、パケットロス、エラー応答など)
+- Docker / docker compose で配布する
+
+### やらないこと (Non-goals, 少なくとも初期は)
+
+- H.264 以外のコーデック (H.265, MJPEG) と音声
+- リアルタイムエンコード、トランスコード、映像への文字焼き込み
+- ONVIF の PTZ・録画 (Profile G)・Analytics、および ONVIF 認証 (Conformance) への準拠
+- RTSP マルチキャスト
+
+## 2. 用語
+
+| 用語 | 意味 |
+|---|---|
+| カメラ | シミュレータ上の仮想カメラ 1 台。名前 (一意) を持つ |
+| エンドポイント | カメラに到達するための (IP, ポート, パス) の組 |
+| ソース | 配信する H.264 エレメンタリストリーム。複数のカメラで共有する |
+| デーモン | `camsim serve` で起動する常駐プロセス |
+| フォールト | カメラ単位で注入する障害 |
+
+## 3. 全体アーキテクチャ
+
+```
+                ┌──────────────────────── camsim serve (1プロセス) ────────────────────────┐
+  camsim CLI ──▶│ Control API (REST)                                                         │
+  (status/add/  │      │                                                                     │
+   remove/fault)│      ▼                                                                     │
+                │ Camera Manager ──── NetIf Manager (IP エイリアスの追加と削除, netlink)    │
+                │      │                                                                     │
+                │      ├─ Camera "entrance" ── RTSP Server ─┐                                 │
+                │      │                       ONVIF Server ├─ Fault Injector               │
+                │      │                       Snapshot     ┘                                 │
+                │      ├─ Camera "gate-01"  ── ...                                           │
+                │      └─ ...                                                                │
+                │                                                                            │
+                │ Media Source (共有) : H.264 AU をメモリ上でループ ─▶ 各カメラへファンアウト │
+                └────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **1 プロセス・1 コンテナで全カメラを扱う**。カメラ 1 台は goroutine の集まりに過ぎないので、コンテナを台数分立てる必要はない
+- CLI は常駐デーモンの REST API を叩くクライアントとする。`camsim` という 1 つのバイナリで `serve` とクライアント系のサブコマンドを兼ねる
+- 実装言語は Go。RTSP には `github.com/bluenviron/gortsplib` を使い、ONVIF は自前で実装する
+
+## 4. ネットワークとエンドポイント
+
+### 4.1 モード
+
+| モード | エンドポイント | 用途 | 優先度 |
+|---|---|---|---|
+| `ip` | カメラごとに IP を持つ。RTSP は `<ip>:554`、ONVIF は `<ip>:80` | 標準。実機と同じ見え方になる | M3 |
+| `path` | 1 つの IP とポートを共有し、パスで分ける | ホストで直接動かす開発時や、Docker Desktop 環境 | M1 |
+| `port` | RTSP はパスで分け、ONVIF はカメラごとにポートを分ける | パス決め打ちの ONVIF クライアントを Docker Desktop で使う場合 | 後回し |
+
+`path` モードは root 権限も NET_ADMIN も不要で、macOS 上で `go run` してもそのまま動く。このため実装は path → ip の順に進めるが、**運用上の標準は `ip` モード** とする。
+
+### 4.2 `ip` モードの仕組み
+
+docker compose のブリッジネットワークの中で、camsim コンテナが自分の eth0 に IP エイリアスを追加し、カメラごとにその IP で listen する。
+
+```yaml
+networks:
+  camnet:
+    name: camsim
+    ipam:
+      config:
+        - subnet: 172.30.0.0/16
+          ip_range: 172.30.0.0/24   # Docker が自動で割り当てる範囲。カメラ用のプールと重ならないようにする
+          gateway: 172.30.0.1
+```
+
+- camsim 本体のアドレスは `172.30.0.10` に固定する (API もここで提供する)
+- カメラ用の IP プールは `172.30.1.0/24` (設定で変更可)。Docker の `ip_range` の外側なので、他のコンテナに割り当てられる IP とは衝突しない
+- カメラを追加したら netlink で `ip addr add <ip>/<prefix> dev eth0` を実行し、削除したら `ip addr del` で外す。起動時には、プール内に残っている古いエイリアスを掃除する
+- コンテナには `cap_add: [NET_ADMIN]` が必要
+- RTSP の 554 番と ONVIF の 80 番は特権ポートだが、コンテナ内の root で動かすので問題ない
+- netlink の操作は Linux でのみ行う。それ以外の OS ではビルドタグでスタブにして、`ip` モードを指定したら起動時にエラーにする
+
+#### 到達性 (検証済み)
+
+| クライアントの場所 | 到達可否 |
+|---|---|
+| 同じ compose ネットワーク内のコンテナ | ◎ 全環境 |
+| Linux ホスト (素の Docker) | ◎ ホスト側にブリッジの NIC があるため、コンテナ IP へ直接ルーティングできる |
+| macOS ホスト + OrbStack | ◎ 2026-11-29 に検証済み。エイリアス IP への TCP (HTTP)、UDP、ICMP がいずれも Mac から到達した (`bridgeNNN` に経路が載る) |
+| macOS / Windows ホスト + Docker Desktop | ✕ VM の中で閉じている。`path` / `port` モードでポートを公開するか、`docker-mac-net-connect` などを使う |
+
+- 他の compose プロジェクトのクライアントは、`camsim` ネットワークに `external: true` で参加させる
+- サブネットは `172.16.0.0/12` を丸ごと使わず、`/16` 程度に絞る。Docker の標準プール (172.17〜) や VPN と衝突しやすいため。すべて設定で変更できるようにする
+
+### 4.3 `path` / `port` モードでの URL の組み立て
+
+コンテナの外から見えるホスト名は、コンテナ内からは分からない。そこで ONVIF の応答 (XAddr や `GetStreamUri` の URL) では、**リクエストの HTTP `Host` ヘッダからホスト部分を作る** ことを既定にする。設定で `advertise_host` を指定した場合はそちらを優先する。
+
+| モード | RTSP URL | ONVIF device service |
+|---|---|---|
+| ip | `rtsp://172.30.1.5/stream1` | `http://172.30.1.5/onvif/device_service` |
+| path | `rtsp://<host>:8554/<name>/stream1` | `http://<host>:8080/onvif/<name>/device_service` |
+| port | `rtsp://<host>:8554/<name>/stream1` | `http://<host>:<18000+n>/onvif/device_service` |
+
+## 5. メディア
+
+### 5.1 ソース
+
+- 入力は **H.264 Annex-B のエレメンタリストリーム (`.h264`)** と fps の指定。コンテナ形式 (MP4) の読み込みは後回しにする
+- 条件: 先頭が SPS/PPS 付きの IDR であること、B フレームを含まないこと、GOP が短いこと (推奨 1 秒)。読み込み時に検証し、満たさなければエラーにする
+- 起動時にアクセスユニット (AU) 単位に分割し、全体をメモリに載せる
+- 標準のサンプル映像は ffmpeg (`testsrc2` など) で生成するスクリプトを `media/` に置き、Docker イメージのビルド時に生成して同梱する。ffmpeg はビルド時にだけ使い、実行時には不要
+
+```sh
+ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=15 -t 10 \
+  -c:v libx264 -profile:v main -bf 0 -g 15 -keyint_min 15 -sc_threshold 0 \
+  -x264-params repeat-headers=1 -f h264 sample_1080p15.h264
+ffmpeg -i sample_1080p15.h264 -frames:v 1 sample_1080p15.jpg
+```
+
+### 5.2 配信の仕組み
+
+- **ソース単位の 1 つのクロックで AU を順番に送り出し**、そのソースを使うすべてのカメラへファンアウトする。エンコードは行わないので、台数が増えても CPU 負荷はほとんど増えない
+- ファイルの終端まで来たら先頭に戻る。タイムスタンプは単調増加させ続ける (`n * 90000 / fps`)
+- 新しく接続したクライアントへは、次の IDR から送り始める
+- RTP の SSRC・シーケンス番号・タイムスタンプのオフセットは、カメラ (セッション) ごとに独立して持つ
+- RTCP Sender Report は gortsplib に任せる
+
+### 5.3 スナップショット
+
+- ソースごとに用意した静止 JPEG をそのまま返す (既定ではソースと同名の `.jpg`)。デコーダは持たない
+- `ip` モードでは `http://<ip>/snapshot.jpg`、`path` モードでは `http://<host>:8080/<name>/snapshot.jpg` で提供する
+
+## 6. RTSP
+
+- サーバは gortsplib を使う。`ip` モードでは、カメラごとに 1 つのサーバインスタンスをそのカメラの IP にバインドする。`path` モードでは 1 つのサーバでパスによって振り分ける
+- 対応するメソッド: OPTIONS / DESCRIBE / SETUP / PLAY / TEARDOWN / GET_PARAMETER (キープアライブ用)
+- トランスポート: **TCP interleaved (必須)** と UDP ユニキャスト。UDP のサーバポートは `ip` モードではカメラ IP ごとに 8000/8001 番 (設定可)
+- ストリームのパス: `/stream1` (メインストリーム)。サブストリーム `/stream2` は後回し
+- SDP には SPS/PPS から作った `sprop-parameter-sets` と `profile-level-id` を載せる
+- 認証は Digest (第 9 章を参照)
+
+## 7. ONVIF
+
+ONVIF は制御と検出のための規格で、映像そのものは RTSP/RTP で流れる。camsim の ONVIF の役割は、**デバイスとして見つかり、`GetStreamUri` で RTSP URL を返すこと** に絞る。
+
+### 7.1 最小 API (M4)
+
+**Device Service** (`/onvif/device_service`)
+
+| API | 備考 |
+|---|---|
+| GetSystemDateAndTime | 認証なしで応答する。クライアントはこれで時刻を合わせてから WS-Security のトークンを作る |
+| GetCapabilities / GetServices | 各サービスの XAddr を返す。パスやポートの割り当てはここで吸収できる |
+| GetServiceCapabilities | 最小限の固定値 |
+| GetDeviceInformation | メーカー名、モデル名、ファームウェア、シリアル番号、ハードウェア ID (カメラ単位で設定可) |
+| GetScopes | 名前や場所など。WS-Discovery でも使う |
+| GetNetworkInterfaces / GetHostname / GetDNS / GetNTP | VMS が追加時に呼ぶことがあるので固定値を返す。MAC アドレスはカメラ名から生成したローカル管理アドレス |
+
+**Media Service ver10** (`/onvif/media_service`)
+
+| API | 備考 |
+|---|---|
+| GetProfiles / GetProfile | プロファイル `main` を 1 つ |
+| GetStreamUri | RTSP URL を返す (RTP-Unicast / RTSP / HTTP のいずれの指定でも同じ URL) |
+| GetSnapshotUri | スナップショットの URL を返す |
+| GetVideoSources / GetVideoSourceConfigurations / GetVideoSourceConfiguration | ソースの解像度 |
+| GetVideoEncoderConfigurations / GetVideoEncoderConfiguration / GetVideoEncoderConfigurationOptions | H.264、解像度、fps、GOP。設定変更系の API は Fault を返す |
+
+**共通**
+
+- 未対応のアクションには SOAP Fault `ter:ActionNotSupported` を返す。これを正しく返せば、多くのクライアントは諦めて先へ進む
+- Media2 (ver20) は `GetServices` に載せない。載せると新しめのクライアントがそちらを使い始めるため。H.265 と一緒に後で対応する
+- PTZ と Events は後回し。Events (PullPoint) は、障害シミュレーションや疑似的な動体検知イベントと組み合わせる候補
+
+### 7.2 実装方針
+
+- SOAP 1.2 (`application/soap+xml`)。SOAP 1.1 で来ても受け付ける
+- リクエストは `Body` 直下にある最初の要素のローカル名でディスパッチする。WSDL からのコード生成はしない
+- レスポンスは `text/template` で XML を組み立てる (名前空間 `s`, `tds`, `trt`, `tt`, `ter`, `wsse`, `wsu`)
+- 認証については 9.2 を参照
+
+### 7.3 WS-Discovery (後回し)
+
+- UDP マルチキャスト `239.255.255.250:3702` で `Probe` を受信し、カメラごとに `ProbeMatch` (XAddr と Scopes) を返す。起動時と追加時に `Hello`、削除時に `Bye` を送る
+- 同じ L2 内でしか届かない。compose ネットワーク内では動くはず。macOS (OrbStack) のホストから届くかは、実装時に検証する
+- 設定 `onvif.discovery: true` で有効にする
+
+## 8. 障害シミュレーション (M5)
+
+### 8.1 フォールトの種類
+
+| フォールト | 内容 |
+|---|---|
+| `offline` | RTSP と ONVIF が応答しなくなる。`mode: refuse` (接続を拒否) と `mode: blackhole` (接続は受けるが応答しない) |
+| `disconnect` | 既存のセッションを TEARDOWN せずに一度だけ切断する (再接続は受け付ける) |
+| `freeze` | セッションは維持したまま RTP の送信を止める (RTCP は継続) |
+| `loss` | RTP パケットを確率的に捨てる。`rate`、`burst` (連続して捨てる長さ) |
+| `jitter` / `delay` | 送信を遅らせる。`delay` と `jitter` の幅 |
+| `idr_only` | IDR だけを送って実質的に低 fps にする。fps を任意の値に下げる機能は、別の fps でエンコードしたソースへの切り替えで後から実現する |
+| `ts_jump` | RTP タイムスタンプを不連続にする |
+| `rtsp_error` | 指定したメソッドに指定したステータス (例: DESCRIBE に 503) を返す |
+| `auth_fail` | 正しい認証情報でも 401 を返す (RTSP と ONVIF の両方) |
+| `onvif_error` / `onvif_delay` | ONVIF の応答を Fault にする、または遅らせる (アクション単位で指定可) |
+| `clock_skew` | `GetSystemDateAndTime` の時刻をずらす (WS-Security の時刻ずれ検証のテスト用) |
+
+### 8.2 注入する箇所
+
+- 映像経路: ソース → [カメラ単位: freeze / idr_only / ts_jump] → [セッション単位: loss / delay] → 送信
+- 制御経路: RTSP と ONVIF のハンドラの入口に、フォールトをチェックするミドルウェアを置く
+- ネットワーク層 (`tc netem`) は使わない。アプリ層で注入するので、TCP interleaved でも「カメラが RTP を落とした」状況を再現できる
+
+### 8.3 指定方法
+
+- CLI (`camsim fault`) と API で、実行時に注入または解除する。`for` で持続時間を指定でき、時間が過ぎたら自動で解除される
+- 設定ファイルにはシナリオとして書く (`after` = 起動または追加からの経過時間)
+
+```yaml
+faults:
+  loop: true          # シナリオを最後まで実行したら繰り返す
+  steps:
+    - after: 60s
+      offline: { mode: refuse }
+      for: 30s
+    - after: 120s
+      loss: { rate: 0.05 }
+      for: 60s
+```
+
+## 9. 認証
+
+### 9.1 設定
+
+- `defaults.auth` にグローバルの認証設定を書き、カメラ単位で上書きできる
+- `auth: none` を指定したカメラは認証を無効にする
+- RTSP と ONVIF で同じ認証情報を使う
+
+### 9.2 方式
+
+- RTSP: Digest (MD5)。設定で Basic も許可できる
+- ONVIF: WS-Security UsernameToken (PasswordDigest = `Base64(SHA1(nonce + created + password))` と PasswordText)。HTTP Digest で来た場合も受け付ける
+- `GetSystemDateAndTime`、`GetCapabilities`、`GetServices`、`GetHostname` などの PRE_AUTH アクションは認証なしで応答する
+- `Created` の時刻ずれの許容幅は既定で 5 分 (設定可)。nonce の再利用は検出する
+
+## 10. 設定ファイル
+
+### 10.1 例
+
+```yaml
+version: 1
+
+api:
+  listen: 0.0.0.0:9000
+
+network:
+  mode: ip                 # ip | path | port
+  ip:
+    interface: eth0
+    pool: 172.30.1.0/24
+    prefix_len: 16         # エイリアスに付けるプレフィックス長 (ネットワーク側に合わせる)
+  path:
+    listen_host: 0.0.0.0
+    advertise_host: ""     # 空なら HTTP の Host ヘッダから作る
+    rtsp_port: 8554
+    onvif_port: 8080
+
+rtsp:
+  port: 554                # ip モードで使う
+  udp_rtp_port: 8000       # RTCP はこの +1
+  transports: [tcp, udp]
+
+onvif:
+  port: 80                 # ip モードで使う
+  discovery: false
+  auth_time_tolerance: 5m
+
+sources:
+  default:
+    file: /usr/share/camsim/media/sample_1080p15.h264
+    fps: 15
+    snapshot: /usr/share/camsim/media/sample_1080p15.jpg
+
+defaults:
+  source: default
+  auth:
+    user: admin
+    password: admin
+  device:
+    manufacturer: CamSim
+    model: VirtualCam-1
+    firmware: 0.1.0
+  faults: {}
+
+cameras:
+  - name: entrance
+  - name: gate
+    count: 10              # gate-01 .. gate-10 に展開される
+    auth:
+      password: gatepass   # user は defaults から引き継ぐ
+  - name: back-door
+    ip: 172.30.1.50        # 固定 IP (省略時はプールから自動で割り当て)
+    auth: none
+    faults:
+      steps:
+        - after: 60s
+          offline: {}
+          for: 30s
+```
+
+### 10.2 ルール
+
+- **マージ**: マップはフィールド単位で深くマージする (カメラ > defaults)。リストは丸ごと置き換える。`auth: none` は無効化を意味する特別な値
+- **`count` による展開**: `name` に `count` を付けると、`<name>-<NN>` に展開される。ゼロ埋めの桁数は `max(2, countの桁数)`。展開後の名前で一意であることを検証する
+- **名前**: `[a-z0-9][a-z0-9-]*` (URL のパスやホスト名にそのまま使えるもの)
+- **IP**: 固定 IP はプールの内側にあることと、重複していないことを検証する。自動割り当てはプール内の空きを若い順に使う
+- **シリアル番号とハードウェア ID**: 省略時はカメラ名から決定的に生成する (再起動しても変わらない)
+- 起動時に設定全体を検証し、エラーがあれば起動しない
+
+## 11. CLI
+
+```
+camsim serve  [-c camsim.yaml]
+camsim status [NAME] [-o table|json]
+camsim add    [NAME] [--count N] [--source S] [--ip IP]
+              [--user U --password P | --no-auth]
+              [--manufacturer M --model M]
+              [-f cameras.yaml]
+camsim remove NAME|GLOB... | --all
+camsim fault  NAME|GLOB... [--offline[=refuse|blackhole]] [--freeze] [--disconnect]
+              [--loss RATE] [--delay D --jitter D] [--idr-only]
+              [--rtsp-error METHOD=CODE] [--auth-fail] [--clock-skew D]
+              [--for DURATION] | --clear
+camsim config export        # 現在の状態 (実行時に追加したカメラを含む) を YAML で出力する
+camsim version
+```
+
+- 接続先の API は `--api` > 環境変数 `CAMSIM_API` > `http://127.0.0.1:9000` の優先順位で決める
+- `add NAME --count 10` で `NAME-01..10` を作る。同じ名前のカメラがすでにあれば、続きの番号から作る (例: `gate-11..20`)。`NAME` を省略した場合は `cam`
+- `add -f` は、設定ファイルの `cameras:` と同じ形式で書いたファイルからまとめて追加する
+- `remove` と `fault` はシェルのグロブ形式で対象を指定できる (例: `'gate-*'`)。マッチしたカメラ名を出力する
+- 終了コード: 0 = 成功、1 = エラー、2 = 引数の誤り、3 = API に接続できない
+
+`status` の出力イメージ:
+
+```
+camsim 0.1.0  mode=ip  uptime=2h13m  api=0.0.0.0:9000
+cameras: 12 (running 11, faulted 1)  sessions: 5  tx: 42.1 Mbps
+
+NAME      ADDRESS      RTSP                       ONVIF                                    STATE    CLIENTS  FAULT
+entrance  172.30.1.1   rtsp://172.30.1.1/stream1  http://172.30.1.1/onvif/device_service  running  1        -
+gate-01   172.30.1.2   rtsp://172.30.1.2/stream1  http://172.30.1.2/onvif/device_service  faulted  0        loss 5% (25s left)
+...
+```
+
+`status NAME` を指定すると、そのカメラの詳細 (実際に効いている設定、セッション一覧、送信統計、フォールトのスケジュール) を表示する。
+
+## 12. Control API
+
+REST + JSON。認証はない (開発用ツールなので、外部には公開しない前提)。
+
+| メソッド | パス | 内容 |
+|---|---|---|
+| GET | `/api/v1/status` | 全体の状態とカメラ一覧 |
+| GET | `/api/v1/cameras` | カメラ一覧 |
+| POST | `/api/v1/cameras` | 追加。body は設定ファイルの camera 要素の配列 (`count` 可) |
+| GET | `/api/v1/cameras/{name}` | 詳細 |
+| DELETE | `/api/v1/cameras/{name}` | 削除 |
+| DELETE | `/api/v1/cameras?match=<glob>` | まとめて削除 |
+| PUT | `/api/v1/cameras/{name}/fault` | フォールトの注入 |
+| DELETE | `/api/v1/cameras/{name}/fault` | フォールトの解除 |
+| GET | `/api/v1/config` | 現在の状態を設定ファイルの形式で返す |
+
+- API は camsim コンテナ自身の IP (`172.30.0.10:9000`) で listen する。ホストからは、OrbStack や Linux なら直接、Docker Desktop なら `127.0.0.1:9000` を公開して叩く
+- コンテナ内からなら `docker compose exec camsim camsim status` でも使える
+
+## 13. 状態の永続化
+
+- 実行時に追加・削除したカメラは **メモリ上にだけ保持する**。デーモンを再起動すると、設定ファイルに書かれた状態に戻る (テスト環境の再現性を優先するため)
+- 実行時の状態を残したい場合は `camsim config export > camsim.yaml` で書き出す
+
+## 14. Docker / compose
+
+- Dockerfile はマルチステージにする: (1) ffmpeg でサンプル映像を生成 (2) Go でビルド (3) 実行用の最小イメージ (`distroless/static` または alpine)
+- netlink は Go のライブラリ (`vishvananda/netlink`) から直接操作するので、`iproute2` は不要
+
+```yaml
+# deploy/compose.yaml
+services:
+  camsim:
+    image: ghcr.io/takiren/network-camsim:latest
+    command: ["serve", "-c", "/etc/camsim/camsim.yaml"]
+    cap_add: [NET_ADMIN]
+    volumes:
+      - ./camsim.yaml:/etc/camsim/camsim.yaml:ro
+    networks:
+      camnet:
+        ipv4_address: 172.30.0.10
+    # Docker Desktop で使う場合だけ公開する
+    # ports: ["127.0.0.1:9000:9000", "127.0.0.1:8554:8554", "127.0.0.1:8080:8080"]
+
+networks:
+  camnet:
+    name: camsim
+    ipam:
+      config:
+        - subnet: 172.30.0.0/16
+          ip_range: 172.30.0.0/24
+          gateway: 172.30.0.1
+```
+
+テスト対象のアプリを別の compose プロジェクトから参加させる例:
+
+```yaml
+services:
+  your-app:
+    networks: [camsim]
+networks:
+  camsim:
+    external: true
+```
+
+## 15. ディレクトリ構成 (予定)
+
+```
+cmd/camsim/            エントリポイント (serve とクライアント系のサブコマンド, cobra)
+internal/config/       読み込み、マージ、展開、検証
+internal/camera/       Camera Manager と各カメラのライフサイクル
+internal/media/        H.264 ソースの読み込み、AU のループ、ファンアウト
+internal/rtsp/         gortsplib のラッパー (ip / path モード)
+internal/onvif/        SOAP のディスパッチ、ハンドラ、テンプレート、WS-Security
+internal/netif/        IP エイリアスの管理 (netlink, linux のみ。他の OS はスタブ)
+internal/fault/        フォールトの定義、スケジューラ、注入
+internal/api/          REST サーバ
+internal/client/       CLI 用の API クライアント
+media/                 サンプル映像の生成スクリプト
+deploy/                Dockerfile, compose.yaml, サンプル設定
+docs/                  設計ドキュメント
+```
+
+主な依存ライブラリ: `bluenviron/gortsplib` (RTSP), `bluenviron/mediacommon` (H.264 のパース), `spf13/cobra` (CLI), `goccy/go-yaml` (YAML), `vishvananda/netlink` (IP エイリアス)。
+
+## 16. テスト方針
+
+- **ユニットテスト**: 設定のマージと展開、名前の採番、IP の割り当て、WS-Security の digest、SOAP のディスパッチ、フォールトのスケジューラ
+- **結合テスト (Go)**: gortsplib のクライアントで DESCRIBE から PLAY まで行い、RTP を受信できること (TCP と UDP)、Digest 認証が効くこと。ONVIF は `use-go/onvif` のクライアントで `GetProfiles` から `GetStreamUri` まで
+- **E2E (Linux CI)**: compose で `ip` モードを立ち上げ、別のコンテナから `ffprobe` で各カメラの RTSP を確認する
+- **手動確認**: VLC / ffplay、ONVIF Device Manager、実際に使っている VMS
+
+## 17. マイルストーン
+
+| # | 内容 |
+|---|---|
+| M1 | 設定の読み込み、H.264 ソースのループ、`path` モードの RTSP (TCP と UDP)、`camsim serve` |
+| M2 | Control API と CLI (`status` / `add` / `remove`、`--count`、グロブ指定)、カメラごとの Digest 認証 |
+| M3 | `ip` モード (netlink)、Dockerfile と compose、サンプル映像の同梱 |
+| M4 | ONVIF の最小 API とスナップショット |
+| M5 | 障害シミュレーション (CLI とシナリオ) |
+| M6 以降 | WS-Discovery、`port` モード、サブストリーム、MP4 入力、Media2 と H.265、Events |
+
+## 18. 未決事項
+
+- [ ] 想定する最大台数とスループットの目標 (例: 1080p15 × 100 台)。M1 の後に計測して決める
+- [ ] 映像への文字焼き込み (カメラ名や時刻) の要否。必要になったら、カメラ単位でエンコードするオプションとして検討する
+- [ ] Control API に簡易的な認証 (トークン) を付けるか
+- [ ] 実行時の状態の永続化 (第 13 章の方針で十分か)
+- [ ] RTSP のパスを実機のメーカーに似せるプリセット (例: `/Streaming/Channels/101` 形式) を持つか
