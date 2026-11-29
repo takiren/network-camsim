@@ -57,6 +57,12 @@ type Config struct {
 	UDPRTPAddress string
 	// DisableTCP rejects SETUP requests asking for the TCP (interleaved)
 	// transport with 461 Unsupported Transport. Requires UDPRTPAddress.
+	//
+	// Limitation: gortsplib always considers TCP supported, so when a
+	// client offers both TCP and UDP in one Transport header and TCP comes
+	// first, TCP is selected and rejected; there is no fallback to UDP
+	// within that SETUP. Clients that retry with UDP (or offer UDP only)
+	// work.
 	DisableTCP bool
 	// Logger receives connection and session events. Default slog.Default.
 	Logger *slog.Logger

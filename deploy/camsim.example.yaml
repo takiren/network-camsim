@@ -20,7 +20,7 @@ network:
 
 rtsp:
   udp_rtp_port: 8000       # server RTP port for UDP; RTCP uses 8001
-  transports: [tcp, udp]
+  transports: [tcp, udp]   # without tcp, clients asking for TCP first get 461 (no fallback)
 
 sources:
   default:

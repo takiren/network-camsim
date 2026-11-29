@@ -76,6 +76,12 @@ func (mt *mount) authenticate(conn *gortsplib.ServerConn, req *base.Request) (*b
 }
 
 // addSession creates the state of a new session set up on the mount.
+//
+// Each session gets its own ServerStream (for an independent SSRC). As a
+// side effect, gortsplib's check that two UDP readers of the same stream do
+// not share a client IP and client_port no longer applies across sessions:
+// a client that sets up two sessions with the same ports gets both, and
+// receives the packets of both on those ports.
 func (mt *mount) addSession(ss *gortsplib.ServerSession, conn *gortsplib.ServerConn, transport string) (*session, error) {
 	stream, err := newServerStream(mt.srv.srv, mt.Source.Stream())
 	if err != nil {

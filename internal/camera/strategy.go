@@ -73,7 +73,9 @@ type PathOptions struct {
 // PathOptionsFromConfig derives the path-mode options from the
 // configuration: the RTSP server listens on network.path.listen_host:
 // network.path.rtsp_port, and UDP uses rtsp.udp_rtp_port (and +1) on the same
-// host when "udp" is among rtsp.transports.
+// host when "udp" is among rtsp.transports. When "tcp" is not listed, TCP
+// SETUPs get 461; see rtsp.Config.DisableTCP for the limitation with clients
+// that offer TCP and UDP together.
 func PathOptionsFromConfig(cfg *config.Config) PathOptions {
 	p := cfg.Network.Path
 	o := PathOptions{
