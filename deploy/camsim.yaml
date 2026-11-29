@@ -1,0 +1,50 @@
+# camsim configuration for docker compose (ip mode). See docs/design.md,
+# sections 4.2 and 10, and deploy/compose.yaml.
+#
+# Every camera gets its own address from network.ip.pool, added as an IP
+# alias on the container's eth0, and is served at rtsp://<ip>/stream1
+# (RTSP on :554, UDP RTP/RTCP on :8000/:8001 of that address).
+#
+# Addresses are assigned from the pool in ascending order, in the order the
+# cameras are listed; fixed IPs are set aside first. With this file:
+#
+#   entrance   172.30.1.1   rtsp://admin:admin@172.30.1.1/stream1
+#   gate-01    172.30.1.2   rtsp://admin:gatepass@172.30.1.2/stream1
+#   gate-02    172.30.1.3   rtsp://admin:gatepass@172.30.1.3/stream1
+#   gate-03    172.30.1.4   rtsp://admin:gatepass@172.30.1.4/stream1
+#   back-door  172.30.1.50  rtsp://172.30.1.50/stream1 (no auth)
+version: 1
+
+network:
+  mode: ip
+  ip:
+    interface: eth0
+    pool: 172.30.1.0/24    # outside the compose network's ip_range (172.30.0.0/24)
+    prefix_len: 16         # the compose subnet's prefix (172.30.0.0/16)
+
+rtsp:
+  port: 554
+  udp_rtp_port: 8000       # RTCP uses 8001
+  transports: [tcp, udp]
+
+sources:
+  default:
+    # Generated at image build time by media/gen.sh (see deploy/Dockerfile).
+    file: /usr/share/camsim/media/sample_1080p15.h264
+    fps: 15
+
+defaults:
+  source: default
+  auth:                    # RTSP Digest authentication
+    user: admin
+    password: admin
+
+cameras:
+  - name: entrance
+  - name: gate
+    count: 3               # gate-01 .. gate-03
+    auth:
+      password: gatepass   # user is inherited from defaults
+  - name: back-door
+    ip: 172.30.1.50        # fixed address (must be inside the pool)
+    auth: none

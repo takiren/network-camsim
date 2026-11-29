@@ -1,0 +1,68 @@
+package main
+
+import (
+	"fmt"
+	"log/slog"
+	"net/netip"
+
+	"github.com/takiren/network-camsim/internal/camera"
+	"github.com/takiren/network-camsim/internal/config"
+	"github.com/takiren/network-camsim/internal/netif"
+)
+
+// newStrategy builds the endpoint strategy of network.mode. It also returns
+// attributes describing it for the startup log.
+func newStrategy(cfg *config.Config, cams []config.ResolvedCamera, log *slog.Logger) (camera.Strategy, []any, error) {
+	switch cfg.Network.Mode {
+	case config.ModePath:
+		opts := camera.PathOptionsFromConfig(cfg)
+		opts.Logger = log
+		s, err := camera.NewPathStrategy(opts)
+		if err != nil {
+			return nil, nil, err
+		}
+		return s, []any{"rtsp", opts.Address, "udp", opts.UDPRTPAddress}, nil
+	case config.ModeIP:
+		return newIPStrategy(cfg, cams, log)
+	default:
+		return nil, nil, fmt.Errorf("network.mode %q is not implemented yet (supported: %q, %q)",
+			cfg.Network.Mode, config.ModePath, config.ModeIP)
+	}
+}
+
+// newIPStrategy sets up ip mode (design 4.2): it removes aliases left in
+// the pool by a previous run, then returns a strategy that adds one alias
+// per camera on network.ip.interface. Outside Linux it fails (the alias
+// manager is a stub).
+func newIPStrategy(cfg *config.Config, cams []config.ResolvedCamera, log *slog.Logger) (camera.Strategy, []any, error) {
+	n := cfg.Network.IP
+	prefix, err := netip.ParsePrefix(n.Pool) // validated by config.Load
+	if err != nil {
+		return nil, nil, fmt.Errorf("network.ip.pool: %w", err)
+	}
+	aliases, err := netif.NewAliasManager(n.Interface, prefix)
+	if err != nil {
+		return nil, nil, fmt.Errorf("ip mode: %w", err)
+	}
+	removed, err := aliases.Cleanup()
+	if len(removed) > 0 {
+		log.Info("removed stale camera ip aliases", "interface", n.Interface, "aliases", removed)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("ip mode: clean up stale aliases: %w", err)
+	}
+	pool, err := netif.NewPool(prefix)
+	if err != nil {
+		return nil, nil, err
+	}
+	opts := camera.IPOptionsFromConfig(cfg, cams)
+	opts.Pool = pool
+	opts.Aliases = aliases
+	opts.Logger = log
+	s, err := camera.NewIPStrategy(opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s, []any{"interface", n.Interface, "pool", prefix,
+		"rtsp_port", opts.RTSPPort, "udp_rtp_port", opts.UDPRTPPort}, nil
+}

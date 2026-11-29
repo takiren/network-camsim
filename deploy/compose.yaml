@@ -1,0 +1,42 @@
+# camsim in ip mode (docs/design.md, sections 4.2 and 14).
+#
+#   docker compose -f deploy/compose.yaml up -d --build
+#
+# Each camera listens on its own address in 172.30.1.0/24 (see
+# deploy/camsim.yaml), e.g. rtsp://admin:admin@172.30.1.1/stream1. Those
+# addresses are reachable from containers on the "camsim" network, from a
+# Linux host and from macOS with OrbStack, but not from the host with Docker
+# Desktop (use path mode and publish the ports there).
+name: camsim
+
+services:
+  camsim:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: network-camsim:dev
+    command: ["serve", "-c", "/etc/camsim/camsim.yaml"]
+    cap_drop: [ALL]
+    cap_add:
+      - NET_ADMIN          # to add the camera IP aliases on eth0
+      - NET_BIND_SERVICE   # RTSP :554 (and ONVIF :80)
+    security_opt: [no-new-privileges:true]
+    read_only: true        # camsim writes no files; add a tmpfs if it ever needs to
+    volumes:
+      # Must be readable by "other" (e.g. 0644): with cap_drop ALL, root has
+      # no DAC_OVERRIDE and cannot read a 0600 file owned by another uid.
+      - ./camsim.yaml:/etc/camsim/camsim.yaml:ro
+    networks:
+      camnet:
+        ipv4_address: 172.30.0.10
+    # Only with Docker Desktop (path mode):
+    # ports: ["127.0.0.1:9000:9000", "127.0.0.1:8554:8554", "127.0.0.1:8080:8080"]
+
+networks:
+  camnet:
+    name: camsim           # join from other projects with `external: true`
+    ipam:
+      config:
+        - subnet: 172.30.0.0/16
+          ip_range: 172.30.0.0/24   # Docker assigns from here; camera IPs use 172.30.1.0/24
+          gateway: 172.30.0.1

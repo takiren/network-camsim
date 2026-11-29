@@ -1,0 +1,8 @@
+.git
+.github
+.claude
+bin
+media/*.h264
+media/*.jpg
+*.test
+*.out

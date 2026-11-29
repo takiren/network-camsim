@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -44,14 +43,11 @@ func newServeCmd() *cobra.Command {
 
 // runServe loads the configuration, starts every camera and serves until ctx
 // is done, then shuts down gracefully. ready, if not nil, is called once all
-// cameras are running.
+// cameras are running; its PathStrategy is nil outside path mode.
 func runServe(ctx context.Context, cfgPath string, log *slog.Logger, ready func(*camera.Manager, *camera.PathStrategy)) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err
-	}
-	if cfg.Network.Mode != config.ModePath {
-		return fmt.Errorf("network.mode %q is not implemented yet (only %q is supported)", cfg.Network.Mode, config.ModePath)
 	}
 	cams, err := cfg.ResolveCameras()
 	if err != nil {
@@ -62,9 +58,7 @@ func runServe(ctx context.Context, cfgPath string, log *slog.Logger, ready func(
 		return err
 	}
 
-	opts := camera.PathOptionsFromConfig(cfg)
-	opts.Logger = log
-	strategy, err := camera.NewPathStrategy(opts)
+	strategy, attrs, err := newStrategy(cfg, cams, log)
 	if err != nil {
 		return err
 	}
@@ -80,10 +74,11 @@ func runServe(ctx context.Context, cfgPath string, log *slog.Logger, ready func(
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	log.Info("camsim started", "version", version, "mode", cfg.Network.Mode,
-		"rtsp", opts.Address, "udp", opts.UDPRTPAddress, "cameras", len(cams))
+	log.Info("camsim started", append([]any{"version", version, "mode", cfg.Network.Mode,
+		"cameras", len(cams)}, attrs...)...)
 	if ready != nil {
-		ready(mgr, strategy)
+		ps, _ := strategy.(*camera.PathStrategy) // nil outside path mode
+		ready(mgr, ps)
 	}
 
 	<-ctx.Done()

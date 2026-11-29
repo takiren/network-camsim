@@ -4,9 +4,9 @@
 
 > ステータス: 設計段階です。設計の詳細は [docs/design.md](docs/design.md) を参照してください。
 
-## 特徴 (予定)
+## 特徴 (予定を含む)
 
-- 1 台ごとに独立した IP を持つ仮想カメラ (docker compose のブリッジネットワーク内)
+- 1 台ごとに独立した IP を持つ仮想カメラ (docker compose のブリッジネットワーク内, ip モード)
 - RTSP で H.264 を配信 (TCP interleaved / UDP)
 - ONVIF Profile S 相当の最小 API (デバイス情報、プロファイル、ストリーム URI、スナップショット)
 - カメラごとの Digest 認証 (グローバル設定 + オーバーライド)
@@ -25,10 +25,40 @@ ffplay -rtsp_transport tcp rtsp://admin:admin@127.0.0.1:8554/entrance/stream1
 - カメラは `rtsp://<host>:8554/<name>/stream1` で配信されます。TCP interleaved と UDP ユニキャストに対応し、認証は Digest です
 - `Ctrl-C` (SIGINT) / SIGTERM で停止します
 
-## 使い方 (予定, docker compose)
+## 使い方 (ip モード, docker compose)
+
+運用上の標準です。カメラ 1 台ごとに IP を持ち、実機と同じく `rtsp://<ip>/stream1` で見えます。Linux 上の Docker か、macOS の [OrbStack](https://orbstack.dev/) が必要です (Docker Desktop ではホストからカメラの IP に届きません。path モードを使ってください)。
 
 ```sh
-docker compose -f deploy/compose.yaml up -d
+docker compose -f deploy/compose.yaml up -d --build   # イメージのビルド時にサンプル映像も生成されます
+docker compose -f deploy/compose.yaml logs camsim     # 割り当てられた IP と URL を確認
+ffplay rtsp://admin:admin@172.30.1.1/stream1          # ホスト (Linux / OrbStack) から直接
+docker compose -f deploy/compose.yaml down
+```
+
+- 設定は [deploy/camsim.yaml](deploy/camsim.yaml) です (compose が `/etc/camsim/camsim.yaml` にマウントします)。編集したら `docker compose -f deploy/compose.yaml restart camsim` で反映します
+- 設定ファイルは other から読める権限 (`0644` など) にしてください。compose は `cap_drop: [ALL]` で動かすため、コンテナ内の root でも、別の uid が所有する `0600` のファイルは読めず `permission denied` で起動に失敗します (パスワードを他のユーザーから隠したい場合は、ホスト側で親ディレクトリを 0700 などにしてください。bind mount はコンテナ側からディレクトリを辿らないので影響しません)
+- compose ネットワーク `camsim` は `172.30.0.0/16` で、camsim 本体は `172.30.0.10` です。カメラの IP は `network.ip.pool` (`172.30.1.0/24`) から、設定に書いた順に若い番号を割り当てます (`ip:` で固定も可)。camsim がコンテナの `eth0` に IP エイリアスとして追加するため、`cap_add: [NET_ADMIN]` が必要です
+- 各カメラは `<ip>:554` で RTSP、`<ip>:8000/8001` で UDP の RTP/RTCP を使います
+- 起動時に、前回の実行で残ったプール内のエイリアスを掃除します。停止時 (SIGTERM) にはエイリアスを外します
+- 別の compose プロジェクトのアプリからは、`camsim` ネットワークに参加させて使います
+
+  ```yaml
+  services:
+    your-app:
+      networks: [camsim]
+  networks:
+    camsim:
+      external: true
+  ```
+
+- `deploy/e2e.sh` は compose で起動し、別コンテナから `ffprobe` で複数のカメラを確認する E2E テストです (CI でも実行します)
+
+ip モードは Linux でのみ動きます。macOS で `camsim serve` を直接実行する場合は path モードを使ってください。
+
+### 予定 (Control API / CLI)
+
+```sh
 docker compose -f deploy/compose.yaml exec camsim camsim status
 docker compose -f deploy/compose.yaml exec camsim camsim add gate --count 10
 docker compose -f deploy/compose.yaml exec camsim camsim remove 'gate-*'
