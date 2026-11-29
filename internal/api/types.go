@@ -83,4 +83,7 @@ type Removed struct {
 // Error is the body of every error response.
 type Error struct {
 	Error string `json:"error"`
+	// Removed lists the cameras that were removed anyway when
+	// DELETE /api/v1/cameras?match=<glob> fails part way.
+	Removed []string `json:"removed,omitempty"`
 }

@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,6 +50,16 @@ cameras:
 // an API server for it.
 func newTestServer(t *testing.T, advertise string) (*Server, *camera.Manager, *config.Config) {
 	t.Helper()
+	ps, err := camera.NewPathStrategy(camera.PathOptions{Address: "127.0.0.1:0", AdvertiseHost: advertise, Logger: quiet()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newTestServerWith(t, advertise, ps)
+}
+
+// newTestServerWith is newTestServer with the given endpoint strategy.
+func newTestServerWith(t *testing.T, advertise string, strategy camera.Strategy) (*Server, *camera.Manager, *config.Config) {
+	t.Helper()
 	fixture, err := filepath.Abs("../media/testdata/160x120_15fps_gop15.h264")
 	if err != nil {
 		t.Fatal(err)
@@ -65,11 +78,7 @@ func newTestServer(t *testing.T, advertise string) (*Server, *camera.Manager, *c
 	if err != nil {
 		t.Fatal(err)
 	}
-	ps, err := camera.NewPathStrategy(camera.PathOptions{Address: "127.0.0.1:0", AdvertiseHost: advertise, Logger: quiet()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mgr := camera.NewManager(specs, ps, camera.WithLogger(quiet()))
+	mgr := camera.NewManager(specs, strategy, camera.WithLogger(quiet()))
 	t.Cleanup(mgr.Close)
 	for _, c := range cams {
 		if _, err := mgr.Add(c); err != nil {
@@ -90,7 +99,18 @@ type response struct {
 	body []byte
 }
 
+// do sends a request to h; a body is sent as application/json.
 func do(t *testing.T, h http.Handler, method, target, body string) response {
+	t.Helper()
+	ct := ""
+	if body != "" {
+		ct = "application/json"
+	}
+	return doType(t, h, method, target, ct, body)
+}
+
+// doType sends a request with the given Content-Type (none if empty).
+func doType(t *testing.T, h http.Handler, method, target, contentType, body string) response {
 	t.Helper()
 	var r io.Reader
 	if body != "" {
@@ -98,6 +118,9 @@ func do(t *testing.T, h http.Handler, method, target, body string) response {
 	}
 	req := httptest.NewRequestWithContext(t.Context(), method, target, r)
 	req.Host = "cams.example:9000"
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return response{code: rec.Code, body: rec.Body.Bytes()}
@@ -219,7 +242,7 @@ func TestAdd(t *testing.T) {
 	}
 
 	// YAML is accepted too (JSON is a subset of it).
-	l = decode[CameraList](t, do(t, srv, "POST", "/api/v1/cameras", "- name: yaml-cam\n"), http.StatusCreated)
+	l = decode[CameraList](t, doType(t, srv, "POST", "/api/v1/cameras", "application/yaml", "- name: yaml-cam\n"), http.StatusCreated)
 	if !slices.Equal(names(l.Cameras), []string{"yaml-cam"}) {
 		t.Errorf("added %v", names(l.Cameras))
 	}
@@ -255,6 +278,94 @@ func TestAddErrors(t *testing.T) {
 				t.Errorf("%d cameras after a failed add, want 3", n)
 			}
 		})
+	}
+}
+
+func TestAddContentType(t *testing.T) {
+	srv, mgr, _ := newTestServer(t, "")
+	for _, ct := range []string{"", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "bogus;;"} {
+		e := decode[Error](t, doType(t, srv, "POST", "/api/v1/cameras", ct, `[{"name": "x"}]`), http.StatusUnsupportedMediaType)
+		if !strings.Contains(e.Error, "Content-Type") {
+			t.Errorf("%q: error = %q", ct, e.Error)
+		}
+	}
+	if n := len(mgr.List()); n != 3 {
+		t.Fatalf("%d cameras after rejected adds, want 3", n)
+	}
+	for i, ct := range []string{"application/json; charset=utf-8", "application/yaml", "application/x-yaml", "text/yaml"} {
+		body := fmt.Sprintf("- name: ok-%d\n", i)
+		decode[CameraList](t, doType(t, srv, "POST", "/api/v1/cameras", ct, body), http.StatusCreated)
+	}
+}
+
+func TestAddBodyTooLarge(t *testing.T) {
+	srv, _, _ := newTestServer(t, "")
+	body := `[{"name": "x", "auth": {"password": "` + strings.Repeat("a", maxBodyBytes) + `"}}]`
+	decode[Error](t, do(t, srv, "POST", "/api/v1/cameras", body), http.StatusRequestEntityTooLarge)
+}
+
+// failingStrategy is a camera.Strategy whose Attach fails from the failAt-th
+// call (1-based) on.
+type failingStrategy struct {
+	mu       sync.Mutex
+	attached int
+	failAt   int
+	detached []string
+}
+
+func (f *failingStrategy) Attach(cam *camera.Camera) (camera.Attachment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.attached++
+	if f.attached >= f.failAt {
+		return nil, errors.New("attach failed")
+	}
+	return &fakeAttachment{f: f, name: cam.Name()}, nil
+}
+
+func (f *failingStrategy) Close() {}
+
+func (f *failingStrategy) detachedNames() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.detached)
+}
+
+type fakeAttachment struct {
+	f    *failingStrategy
+	name string
+}
+
+func (a *fakeAttachment) Endpoint() camera.Endpoint {
+	return camera.Endpoint{Host: "fake", RTSPPort: 554, RTSPPath: "/" + a.name + "/stream1"}
+}
+func (a *fakeAttachment) Sessions() int { return 0 }
+func (a *fakeAttachment) Detach() {
+	a.f.mu.Lock()
+	defer a.f.mu.Unlock()
+	a.f.detached = append(a.f.detached, a.name)
+}
+
+func TestAddRollsBack(t *testing.T) {
+	// 3 cameras from the configuration, then the 3rd camera of the request
+	// (6th Attach) fails.
+	fs := &failingStrategy{failAt: 6}
+	srv, mgr, _ := newTestServerWith(t, "", fs)
+	before := managerNames(mgr)
+
+	e := decode[Error](t, do(t, srv, "POST", "/api/v1/cameras", `[{"name": "gate", "count": 3}]`), http.StatusInternalServerError)
+	if !strings.Contains(e.Error, "attach failed") {
+		t.Errorf("error = %q", e.Error)
+	}
+	if got := managerNames(mgr); !slices.Equal(got, before) {
+		t.Errorf("cameras after a failed add = %v, want %v", got, before)
+	}
+	if got, want := fs.detachedNames(), []string{"gate-03", "gate-04"}; !slices.Equal(got, want) {
+		t.Errorf("detached %v, want %v", got, want)
+	}
+	r := do(t, srv, "GET", "/api/v1/config", "")
+	if strings.Contains(string(r.body), "gate-03") || strings.Contains(string(r.body), "gate-04") {
+		t.Errorf("rolled back cameras are exported:\n%s", r.body)
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"path"
@@ -218,9 +219,19 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 // nothing: every camera is resolved and checked first, and cameras already
 // started are removed again if a later one fails to start.
 func (s *Server) handleAdd(w http.ResponseWriter, r *http.Request) {
+	if !allowedBodyType(r.Header.Get("Content-Type")) {
+		writeError(w, http.StatusUnsupportedMediaType,
+			errors.New("Content-Type must be application/json or application/yaml"))
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("read body: %w", err))
+		code := http.StatusBadRequest
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			code = http.StatusRequestEntityTooLarge
+		}
+		writeError(w, code, fmt.Errorf("read body: %w", err))
 		return
 	}
 	var specs []config.CameraSpec
@@ -357,7 +368,8 @@ func (s *Server) handleRemove(w http.ResponseWriter, r *http.Request) {
 
 // handleRemoveMatch removes every camera whose name matches the glob in the
 // match query parameter (path.Match syntax). Matching nothing is not an
-// error; the response lists the removed cameras.
+// error; the response lists the removed cameras. If some cameras fail to be
+// removed, the error response still lists the ones that were.
 func (s *Server) handleRemoveMatch(w http.ResponseWriter, r *http.Request) {
 	pattern := r.URL.Query().Get("match")
 	if pattern == "" {
@@ -384,7 +396,8 @@ func (s *Server) handleRemoveMatch(w http.ResponseWriter, r *http.Request) {
 		out.Removed = append(out.Removed, cam.Name())
 	}
 	if err := errors.Join(errs...); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+		// Report the cameras that are gone anyway.
+		writeJSON(w, http.StatusInternalServerError, Error{Error: err.Error(), Removed: out.Removed})
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -465,6 +478,22 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(v) // the client went away
+}
+
+// allowedBodyType reports whether a POST body of media type ct is accepted.
+// Only types that browsers cannot send cross-origin without a CORS preflight
+// are allowed, so a web page cannot add cameras (CSRF): text/plain, forms and
+// a missing Content-Type are rejected.
+func allowedBodyType(ct string) bool {
+	mt, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return false
+	}
+	switch mt {
+	case "application/json", "application/yaml", "application/x-yaml", "text/yaml":
+		return true
+	}
+	return false
 }
 
 func writeError(w http.ResponseWriter, code int, err error) {
