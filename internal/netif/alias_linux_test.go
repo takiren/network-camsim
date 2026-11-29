@@ -226,9 +226,13 @@ func TestAliasAddRemovePrivileged(t *testing.T) {
 	}
 	wantAddrs(t, link, primary, a16.String())
 
-	// Same IP, different prefix length is a different alias: no-op.
-	if err := m.Remove(netip.MustParsePrefix("172.30.1.6/32")); err != nil {
-		t.Fatal(err)
+	// Same IP, different prefix length: reported, nothing changes.
+	mismatch := netip.MustParsePrefix("172.30.1.6/32")
+	if err := m.Remove(mismatch); !errors.Is(err, ErrPrefixMismatch) {
+		t.Errorf("Remove(%v) error = %v, want ErrPrefixMismatch", mismatch, err)
+	}
+	if err := m.Add(mismatch); !errors.Is(err, ErrPrefixMismatch) {
+		t.Errorf("Add(%v) error = %v, want ErrPrefixMismatch", mismatch, err)
 	}
 	wantAddrs(t, link, primary, a16.String())
 

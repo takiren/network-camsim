@@ -92,7 +92,9 @@ func NewAliasManager(ifname string, pool netip.Prefix) (*AliasManager, error) {
 // is returned. Adding an alias that already exists is not an error, unless
 // the existing address is not managed by camsim (see
 // [AliasManager.Cleanup]), in which case an error wrapping [ErrNotOwned]
-// is returned.
+// is returned. If the same IP address is already on the interface with a
+// different prefix length, an error wrapping [ErrPrefixMismatch] is
+// returned.
 func (m *AliasManager) Add(addr netip.Prefix) error {
 	if err := m.checkAlias(addr); err != nil {
 		return err
@@ -111,6 +113,9 @@ func (m *AliasManager) Add(addr netip.Prefix) error {
 		}
 		return nil
 	}
+	if other, ok := sameIP(addrs, addr); ok {
+		return fmt.Errorf("%w: cannot add %v to %s, %v is already there", ErrPrefixMismatch, addr, m.ifname, other)
+	}
 	a := &netlink.Addr{IPNet: prefixToIPNet(addr), Label: m.label}
 	if err := netlink.AddrAdd(link, a); err != nil && !errors.Is(err, unix.EEXIST) {
 		return fmt.Errorf("netif: add %v to %s: %w", addr, m.ifname, err)
@@ -120,7 +125,9 @@ func (m *AliasManager) Add(addr netip.Prefix) error {
 
 // Remove removes addr from the interface. addr.Addr() must be a usable
 // address of the pool, otherwise an error wrapping [ErrOutOfPool] is
-// returned. Removing an alias that does not exist is not an error.
+// returned. Removing an alias whose IP address is not on the interface is
+// not an error; if the IP address is there with a different prefix length,
+// nothing is removed and an error wrapping [ErrPrefixMismatch] is returned.
 //
 // An address that is not managed by camsim (see [AliasManager.Cleanup]) is
 // never removed: Remove returns an error wrapping [ErrNotOwned] instead.
@@ -142,6 +149,9 @@ func (m *AliasManager) Remove(addr netip.Prefix) error {
 	}
 	i := indexOf(addrs, addr)
 	if i < 0 {
+		if other, ok := sameIP(addrs, addr); ok {
+			return fmt.Errorf("%w: cannot remove %v from %s, found %v", ErrPrefixMismatch, addr, m.ifname, other)
+		}
 		return nil
 	}
 	if m.isProtected(addrs[i]) {
@@ -269,6 +279,17 @@ func addrList(link netlink.Link) ([]netlink.Addr, error) {
 // length) in addrs, or -1.
 func indexOf(addrs []netlink.Addr, p netip.Prefix) int {
 	return slices.IndexFunc(addrs, func(a netlink.Addr) bool { return toPrefix(a) == p })
+}
+
+// sameIP returns an address in addrs with the same IP as p but a different
+// prefix length.
+func sameIP(addrs []netlink.Addr, p netip.Prefix) (netip.Prefix, bool) {
+	for _, a := range addrs {
+		if q := toPrefix(a); q.Addr() == p.Addr() && q.Bits() != p.Bits() {
+			return q, true
+		}
+	}
+	return netip.Prefix{}, false
 }
 
 func isSecondary(a netlink.Addr) bool { return a.Flags&unix.IFA_F_SECONDARY != 0 }

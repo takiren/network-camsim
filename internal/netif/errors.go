@@ -27,4 +27,7 @@ var (
 	// ErrPoolOverlap means the camera IP pool contains an address of the
 	// interface itself.
 	ErrPoolOverlap = errors.New("netif: camera IP pool overlaps the interface's own address")
+	// ErrPrefixMismatch means the IP address of an alias is on the
+	// interface, but with a different prefix length.
+	ErrPrefixMismatch = errors.New("netif: address exists with a different prefix length")
 )
