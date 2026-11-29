@@ -100,6 +100,7 @@ func TestServePathMode(t *testing.T) {
 	port := freeTCPPort(t)
 	httpPort := freeTCPPort(t)
 	p := writeConfig(t, fmt.Sprintf(`version: 1
+api: {listen: 127.0.0.1:%d}
 network:
   mode: path
   path: {listen_host: 127.0.0.1, rtsp_port: %d, onvif_port: %d}
@@ -113,7 +114,7 @@ cameras:
     count: 2
   - name: open
     auth: none
-`, port, httpPort))
+`, freeTCPPort(t), port, httpPort))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
