@@ -97,6 +97,9 @@ func TestLoadFixture(t *testing.T) {
 				t.Errorf("au[%d] contains an AUD", i)
 			}
 		}
+		if cap(au.nalus) != len(au.nalus) {
+			t.Errorf("au[%d]: cap(nalus) = %d, want %d", i, cap(au.nalus), len(au.nalus))
+		}
 		if slices != 1 {
 			t.Errorf("au[%d] has %d slices, want 1", i, slices)
 		}

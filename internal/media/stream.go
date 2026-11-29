@@ -36,8 +36,9 @@ var (
 // AccessUnit is one coded picture.
 //
 // NALUs holds the NAL units without start codes, in decoding order, which is
-// the form gortsplib's H.264 RTP encoder accepts. The byte slices are shared
-// between all subscribers and loop iterations and must not be modified.
+// the form gortsplib's H.264 RTP encoder accepts. Both the outer slice and the
+// NAL unit bytes are shared between all subscribers and loop iterations and
+// must not be modified; copy before appending or editing.
 type AccessUnit struct {
 	// NALUs are the NAL units of the picture. IDR access units always carry
 	// SPS and PPS in front of the slice data.
@@ -245,6 +246,11 @@ func Parse(data []byte) (*Stream, error) {
 		aus[i].nalus = withParameterSets(aus[i].nalus, s.sps, s.pps)
 	}
 	gop = max(gop, len(aus)-lastIDR)
+	for i := range aus {
+		// Leave no spare capacity, so an append by a consumer reallocates
+		// instead of writing into the shared backing array.
+		aus[i].nalus = aus[i].nalus[:len(aus[i].nalus):len(aus[i].nalus)]
+	}
 
 	s.aus = aus
 	s.info = Info{
