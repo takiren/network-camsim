@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	github.com/bluenviron/mediacommon/v2 v2.10.0
+	github.com/goccy/go-yaml v1.19.2
 	github.com/spf13/cobra v1.10.2
 	go.uber.org/goleak v1.3.0
 )
