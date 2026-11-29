@@ -129,6 +129,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	req, fault := parseRequest(bytes.NewReader(raw))
 	if fault != nil {
+		// HTTP Digest clients such as curl --digest probe with an empty body
+		// first and expect a challenge. An empty body cannot be a PRE_AUTH
+		// action, so ask for credentials instead of reporting bad XML.
+		if _, enabled := h.dev.Credentials(); enabled && len(bytes.TrimSpace(raw)) == 0 && !hasDigestHeader(r) {
+			h.writeAuthFailure(w, req.version, authMissing)
+			return
+		}
 		h.writeFault(w, req.version, fault)
 		return
 	}

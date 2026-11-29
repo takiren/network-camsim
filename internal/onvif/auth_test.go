@@ -195,6 +195,27 @@ func TestHTTPDigest(t *testing.T) {
 	}
 }
 
+// TestHTTPDigestEmptyProbe: curl --digest first POSTs an empty body and
+// expects a challenge before sending the request with credentials.
+func TestHTTPDigestEmptyProbe(t *testing.T) {
+	const ct = "application/soap+xml; charset=utf-8"
+	_, msvc := authServer(t, onvif.Options{})
+	r := post(t, msvc, ct, "", nil)
+	if r.status != http.StatusUnauthorized || !strings.HasPrefix(r.header.Get("WWW-Authenticate"), "Digest ") {
+		t.Errorf("empty body: status %d, WWW-Authenticate %q", r.status, r.header.Get("WWW-Authenticate"))
+	}
+	// With credentials (or without authentication) an empty body is still
+	// malformed.
+	authz := digestAuthorization(r.header.Get("WWW-Authenticate"), "pw", "/onvif/media_service")
+	if r := post(t, msvc, ct, "", http.Header{"Authorization": {authz}}); r.status != http.StatusBadRequest {
+		t.Errorf("empty body with digest: status %d, want 400", r.status)
+	}
+	_, open := noAuthServer(t)
+	if r := post(t, open, ct, "", nil); r.status != http.StatusBadRequest {
+		t.Errorf("empty body without auth: status %d, want 400", r.status)
+	}
+}
+
 func TestHTTPDigestNonASCIIRealm(t *testing.T) {
 	const realm = `カメラ "東" \ 1`
 	_, msvc := authServer(t, onvif.Options{Realm: realm})
