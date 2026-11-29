@@ -36,3 +36,6 @@ go.work.sum
 # Build output
 /bin/
 /camsim
+
+# Claude Code subagent worktrees
+/.claude/worktrees/

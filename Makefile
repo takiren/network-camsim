@@ -16,7 +16,7 @@ lint:
 	golangci-lint run ./...
 
 fmt:
-	gofmt -s -w .
+	golangci-lint fmt ./...
 
 clean:
 	rm -rf bin
