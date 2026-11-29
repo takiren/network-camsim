@@ -21,6 +21,13 @@ import (
 //     clock_skew. onvif_error is rejected as well to keep the rule simple:
 //     every kind with parameters needs an explicit {} or parameters.
 //
+// JSON decoding of Step and Injection is always strict: unknown keys, also
+// inside fault parameters, are errors even if the caller's json.Decoder does
+// not use DisallowUnknownFields (an UnmarshalJSON method cannot see the
+// caller's options). This keeps a typo in a control API request from being
+// silently dropped. YAML strictness follows the caller's decoder options
+// (goccy passes them through to UnmarshalYAML).
+//
 // Set itself has no unmarshal methods on purpose: they would be promoted to
 // Step and Injection, which embed it, and break decoding of their own
 // fields.
@@ -48,6 +55,13 @@ func applyNulls(s *Set, nullKeys []string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// decodeStrictJSON decodes b into v, rejecting unknown fields.
+func decodeStrictJSON(b []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
 }
 
 func jsonNullKeys(b []byte) ([]string, error) {
@@ -82,7 +96,7 @@ func yamlNullKeys(unmarshal func(any) error) ([]string, error) {
 func (st *Step) UnmarshalJSON(b []byte) error {
 	type plain Step
 	var p plain
-	if err := json.Unmarshal(b, &p); err != nil {
+	if err := decodeStrictJSON(b, &p); err != nil {
 		return err
 	}
 	keys, err := jsonNullKeys(b)
@@ -119,7 +133,7 @@ func (st *Step) UnmarshalYAML(unmarshal func(any) error) error {
 func (in *Injection) UnmarshalJSON(b []byte) error {
 	type plain Injection
 	var p plain
-	if err := json.Unmarshal(b, &p); err != nil {
+	if err := decodeStrictJSON(b, &p); err != nil {
 		return err
 	}
 	keys, err := jsonNullKeys(b)

@@ -298,6 +298,29 @@ func TestNullFaults(t *testing.T) {
 	}
 }
 
+func TestJSONAlwaysStrict(t *testing.T) {
+	// Plain json.Unmarshal (no DisallowUnknownFields) on the outside.
+	bad := []struct {
+		name string
+		src  string
+		v    any
+	}{
+		{"injection top-level", `{"freeze":{},"bogus":1}`, new(Injection)},
+		{"injection param", `{"loss":{"rat":0.1}}`, new(Injection)},
+		{"step top-level", `{"steps":[{"after":"1s","freeze":{},"bogus":1}]}`, new(Scenario)},
+		{"step param", `{"steps":[{"after":"1s","loss":{"rate":0.1,"brust":2}}]}`, new(Scenario)},
+	}
+	for _, c := range bad {
+		if err := json.Unmarshal([]byte(c.src), c.v); err == nil || !strings.Contains(err.Error(), "unknown field") {
+			t.Errorf("%s: want unknown field error, got %v", c.name, err)
+		}
+	}
+	var in Injection
+	if err := json.Unmarshal([]byte(`{"loss":{"rate":0.1},"for":"1s"}`), &in); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestONVIFMatches(t *testing.T) {
 	all := &ONVIFError{}
 	some := &ONVIFDelay{Actions: []string{"GetProfiles"}}
