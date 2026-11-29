@@ -204,6 +204,9 @@ func (s *State) Changed() <-chan struct{} {
 // Run keeps the snapshot up to date by waking at every scheduled change, so
 // that Changed fires on time even when nobody calls Snapshot. It returns
 // when ctx is done.
+//
+// Run at most one Run per State at a time (typically one goroutine per
+// camera): state changes wake a single waiting Run only.
 func (s *State) Run(ctx context.Context) {
 	for {
 		p := s.Snapshot()
