@@ -14,9 +14,9 @@
 // # Endpoints
 //
 // How a camera is reached is decided by a [Strategy]. [PathStrategy] (path
-// mode) serves every camera on one RTSP server at "/<name>/stream1". The ip
-// mode (#10) plugs in as another Strategy that allocates an address and runs
-// a server per camera.
+// mode) serves every camera on one RTSP server at "/<name>/stream1".
+// [IPStrategy] (ip mode) gives every camera its own address (an IP alias)
+// and its own RTSP server at "<ip>:554/stream1".
 package camera
 
 import (

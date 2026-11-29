@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"strings"
 
 	"github.com/takiren/network-camsim/internal/config"
 	"github.com/takiren/network-camsim/internal/rtsp"
@@ -46,13 +47,23 @@ type Endpoint struct {
 
 // RTSPURL returns the RTSP URL of the camera. fallbackHost is used when
 // e.Host is empty (e.g. the host part of an HTTP request's Host header).
+// The default RTSP port 554 is omitted ("rtsp://172.30.1.5/stream1").
 func (e Endpoint) RTSPURL(fallbackHost string) string {
 	host := e.Host
 	if host == "" {
 		host = fallbackHost
 	}
+	if e.RTSPPort == defaultRTSPPort {
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		return "rtsp://" + host + e.RTSPPath
+	}
 	return "rtsp://" + net.JoinHostPort(host, strconv.Itoa(e.RTSPPort)) + e.RTSPPath
 }
+
+// defaultRTSPPort is the well-known RTSP port, left out of URLs.
+const defaultRTSPPort = 554
 
 // PathOptions configures a [PathStrategy].
 type PathOptions struct {
