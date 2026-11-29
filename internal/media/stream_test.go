@@ -18,6 +18,7 @@ func TestMain(m *testing.M) {
 const (
 	fixture        = "testdata/160x120_15fps_gop15.h264"
 	fixtureBFrames = "testdata/160x120_bframes.h264"
+	fixtureSlices4 = "testdata/160x120_slices4.h264"
 )
 
 func readFixture(t *testing.T, name string) []byte {
@@ -133,6 +134,62 @@ func TestParseAddsParameterSetsToIDR(t *testing.T) {
 	}
 	if !bytes.Equal(au.nalus[0], s.SPS()) || !bytes.Equal(au.nalus[1], s.PPS()) {
 		t.Error("SPS/PPS not prepended to IDR au[15]")
+	}
+}
+
+func countSlices(au accessUnit) int {
+	var n int
+	for _, nalu := range au.nalus {
+		if t := naluType(nalu); t == h264.NALUTypeIDR || t == h264.NALUTypeNonIDR {
+			n++
+		}
+	}
+	return n
+}
+
+func TestParseMultiSlice(t *testing.T) {
+	s, err := Load(fixtureSlices4)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if got := s.Info().Frames; got != 15 {
+		t.Errorf("Frames = %d, want 15", got)
+	}
+	for i, au := range s.aus {
+		if got := countSlices(au); got != 4 {
+			t.Errorf("au[%d] has %d slices, want 4", i, got)
+		}
+		if wantIDR := i == 0; au.idr != wantIDR {
+			t.Errorf("au[%d].idr = %v, want %v", i, au.idr, wantIDR)
+		}
+	}
+}
+
+func TestParseSEIStartsAccessUnit(t *testing.T) {
+	// An SEI after a slice starts a new access unit, so inserting one in
+	// front of every P slice must not change the frame count.
+	sei := []byte{0x06, 0x05, 0x01, 0x00, 0x80} // user_data_unregistered stub
+	var nalus [][]byte
+	for _, n := range fixtureNALUs(t) {
+		if naluType(n) == h264.NALUTypeNonIDR {
+			nalus = append(nalus, sei)
+		}
+		nalus = append(nalus, n)
+	}
+	s, err := Parse(annexB(t, nalus))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if got := s.Info().Frames; got != 30 {
+		t.Fatalf("Frames = %d, want 30", got)
+	}
+	for i, au := range s.aus {
+		if got := countSlices(au); got != 1 {
+			t.Errorf("au[%d] has %d slices, want 1", i, got)
+		}
+		if !au.idr && naluType(au.nalus[0]) != h264.NALUTypeSEI {
+			t.Errorf("au[%d] does not start with the SEI", i)
+		}
 	}
 }
 
