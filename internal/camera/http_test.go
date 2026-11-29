@@ -258,6 +258,14 @@ func TestONVIFAdvertisedURLs(t *testing.T) {
 			"http://[::1]:8080/onvif/gate/media_service",
 			"rtsp://[::1]:"+portOf(ps)+"/gate/stream1",
 			"http://[::1]:8080/gate/snapshot.jpg")
+		// Unusable Host values fall back to the local address.
+		local := ps.HTTPAddr().String()
+		for _, bad := range []string{":1234", "a:b:c"} {
+			checkURLs(t, url, bad,
+				"http://"+local+"/onvif/gate/media_service",
+				"rtsp://127.0.0.1:"+portOf(ps)+"/gate/stream1",
+				"http://"+local+"/gate/snapshot.jpg")
+		}
 	})
 	t.Run("AdvertiseHost", func(t *testing.T) {
 		m, ps := newHTTPTestManager(t, "cams.test")

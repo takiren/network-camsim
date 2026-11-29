@@ -7,7 +7,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	pathpkg "path"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -259,15 +262,78 @@ func (h *Handler) writeAuthFailure(w http.ResponseWriter, v soapVersion, res aut
 }
 
 // requestHost returns the Host the client used, falling back to the local
-// address of the connection.
+// address of the connection when the request has no Host or an unusable one
+// (see validHost), so that advertised URLs are always well formed.
 func requestHost(r *http.Request) string {
-	if r.Host != "" {
+	if validHost(r.Host) {
 		return r.Host
 	}
 	if a, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
 		return a.String()
 	}
 	return ""
+}
+
+// validHost reports whether h is "host", "host:port", "[v6]" or "[v6]:port"
+// with a non-empty host that is a DNS name or an IP address (IPv6 only in
+// brackets, without zone) and, if present, a port between 1 and 65535.
+func validHost(h string) bool {
+	host, port := h, ""
+	hasPort := false
+	if strings.HasPrefix(h, "[") {
+		end := strings.IndexByte(h, ']')
+		if end < 0 {
+			return false
+		}
+		host = h[1:end]
+		switch rest := h[end+1:]; {
+		case rest == "":
+		case rest[0] == ':':
+			port, hasPort = rest[1:], true
+		default:
+			return false
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" {
+			return false
+		}
+	} else {
+		if i := strings.LastIndexByte(h, ':'); i >= 0 {
+			host, port, hasPort = h[:i], h[i+1:], true
+		}
+		if !validHostname(host) {
+			return false
+		}
+	}
+	if hasPort {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || strings.TrimLeft(port, "0123456789") != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// validHostname reports whether s is a DNS name (letters, digits, '-' and
+// '_' in labels of 1 to 63 characters, optionally ending with a dot) or an
+// IPv4 address.
+func validHostname(s string) bool {
+	s = strings.TrimSuffix(s, ".")
+	if s == "" || len(s) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(s, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range []byte(label) {
+			ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
+			if !ok {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // localIPv4 returns the local IPv4 address of the connection, or "".
