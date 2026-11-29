@@ -134,7 +134,7 @@ func managerNames(m *camera.Manager) []string {
 func TestStatus(t *testing.T) {
 	srv, _, _ := newTestServer(t, "")
 	st := decode[Status](t, do(t, srv, "GET", "/api/v1/status", ""), http.StatusOK)
-	if st.Version != "1.2.3" || st.Mode != "path" || st.API != "0.0.0.0:9000" {
+	if st.Version != "1.2.3" || st.Mode != "path" || st.API != "127.0.0.1:9000" {
 		t.Errorf("header = %+v", st)
 	}
 	if st.UptimeSeconds != 90 {

@@ -269,7 +269,7 @@ faults:
 version: 1
 
 api:
-  listen: 0.0.0.0:9000
+  listen: 0.0.0.0:9000     # 既定値は 127.0.0.1:9000。compose ではこのように 0.0.0.0 を明示する
 
 network:
   mode: ip                 # ip | path | port
@@ -334,6 +334,7 @@ cameras:
 - **IP**: 固定 IP はプールの内側にあることと、重複していないことを検証する。自動割り当てはプール内の空きを若い順に使う
 - **シリアル番号とハードウェア ID**: 省略時はカメラ名から決定的に生成する (再起動しても変わらない)
 - 起動時に設定全体を検証し、エラーがあれば起動しない
+- **`api.listen`**: 既定値は `127.0.0.1:9000` (ローカルからのみ)。compose などでコンテナの外から叩く場合は `0.0.0.0:9000` を明示する (12 章)
 
 ## 11. CLI
 
@@ -377,6 +378,10 @@ gate-01   172.30.1.2   rtsp://172.30.1.2/stream1  http://172.30.1.2/onvif/device
 
 REST + JSON。認証はない (開発用ツールなので、外部には公開しない前提)。
 
+- `api.listen` の既定値は `127.0.0.1:9000`。compose では設定で `0.0.0.0:9000` を明示する
+- **API は認証なしで、カメラのパスワードも返す** (`status NAME` と `config export`)。信頼できないネットワークに公開しないこと
+- POST の body は `Content-Type: application/json` または `application/yaml` に限る (それ以外は 415)。ブラウザから preflight なしで送れる形式を拒否し、CSRF を防ぐ
+
 | メソッド | パス | 内容 |
 |---|---|---|
 | GET | `/api/v1/status` | 全体の状態とカメラ一覧 |
@@ -389,7 +394,7 @@ REST + JSON。認証はない (開発用ツールなので、外部には公開�
 | DELETE | `/api/v1/cameras/{name}/fault` | フォールトの解除 |
 | GET | `/api/v1/config` | 現在の状態を設定ファイルの形式で返す |
 
-- API は camsim コンテナ自身の IP (`172.30.0.10:9000`) で listen する。ホストからは、OrbStack や Linux なら直接、Docker Desktop なら `127.0.0.1:9000` を公開して叩く
+- compose では API は camsim コンテナ自身の IP (`172.30.0.10:9000`) で listen する (`api.listen: 0.0.0.0:9000`)。ホストからは、OrbStack や Linux なら直接、Docker Desktop なら `127.0.0.1:9000` を公開して叩く
 - コンテナ内からなら `docker compose exec camsim camsim status` でも使える
 
 ## 13. 状態の永続化

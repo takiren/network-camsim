@@ -95,7 +95,7 @@ func TestParseAppliesDefaults(t *testing.T) {
 	}
 	want := Config{
 		Version: 1,
-		API:     API{Listen: "0.0.0.0:9000"},
+		API:     API{Listen: "127.0.0.1:9000"},
 		Network: Network{
 			Mode: ModePath,
 			IP:   IPNetwork{Interface: "eth0", Pool: "172.30.1.0/24", PrefixLen: 16},
@@ -236,6 +236,25 @@ sources:
 	}
 	if !reflect.DeepEqual(cfg.Sources, want) {
 		t.Errorf("sources = %+v, want %+v", cfg.Sources, want)
+	}
+}
+
+func TestLoadRelativeConfigPath(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "camsim.yaml"), []byte("version: 1\nsources: {rel: {file: a.h264, fps: 15}}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	cfg, err := Load("camsim.yaml")
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	wd, err := os.Getwd() // dir with symlinks resolved, as filepath.Abs sees it
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cfg.Sources["rel"].File, filepath.Join(wd, "a.h264"); got != want {
+		t.Errorf("file = %q, want %q", got, want)
 	}
 }
 
