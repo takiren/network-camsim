@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/vishvananda/netlink"
@@ -386,4 +387,56 @@ func TestAliasNotOwnedPrivileged(t *testing.T) {
 		t.Errorf("Remove(ours): %v", err)
 	}
 	wantAddrs(t, link, "172.30.0.10/16", foreign.String())
+}
+
+func TestAliasConcurrentPrivileged(t *testing.T) {
+	requirePrivileged(t)
+	const primary = "172.30.0.10/16"
+	link := newDummy(t, "csimtest7", primary)
+	m, err := NewAliasManager("csimtest7", testPool)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Half /32 aliases, half /16 secondaries of the primary address.
+	var aliases []netip.Prefix
+	for i := 1; i <= 64; i++ {
+		bits := 32
+		if i%2 == 0 {
+			bits = 16
+		}
+		aliases = append(aliases, netip.PrefixFrom(netip.AddrFrom4([4]byte{172, 30, 1, byte(i)}), bits))
+	}
+
+	// run calls op for every alias, several times each, from many
+	// goroutines, while List runs concurrently.
+	run := func(name string, op func(netip.Prefix) error) {
+		t.Helper()
+		var wg sync.WaitGroup
+		for range 3 {
+			for _, a := range aliases {
+				wg.Go(func() {
+					if err := op(a); err != nil {
+						t.Errorf("%s(%v): %v", name, a, err)
+					}
+				})
+			}
+			wg.Go(func() {
+				if _, err := m.List(); err != nil {
+					t.Errorf("List: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+	}
+
+	run("Add", m.Add)
+	want := []string{primary}
+	for _, a := range aliases {
+		want = append(want, a.String())
+	}
+	wantAddrs(t, link, want...)
+
+	run("Remove", m.Remove)
+	wantAddrs(t, link, primary)
 }

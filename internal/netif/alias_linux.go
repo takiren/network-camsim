@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -42,11 +43,17 @@ const dumpRetries = 5
 // address). Avoid using the pool's prefix length when the pool is not the
 // interface's subnet: the first alias would become the primary of the others.
 //
+// An AliasManager is safe for concurrent use: its methods are serialized,
+// so the check-then-modify steps inside them do not race with each other.
+// Changes made to the interface by other processes are not serialized.
+//
 // The Linux implementation requires CAP_NET_ADMIN for Add, Remove and Cleanup.
 type AliasManager struct {
 	ifname string
 	pool   *Pool // only used for Contains; never allocated from
 	label  string
+
+	mu sync.Mutex // serializes all netlink operations of the methods
 }
 
 // NewAliasManager returns a manager for aliases in pool on the interface
@@ -99,6 +106,8 @@ func (m *AliasManager) Add(addr netip.Prefix) error {
 	if err := m.checkAlias(addr); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	link, err := m.link()
 	if err != nil {
 		return err
@@ -139,6 +148,8 @@ func (m *AliasManager) Remove(addr netip.Prefix) error {
 	if err := m.checkAlias(addr); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	link, err := m.link()
 	if err != nil {
 		return err
@@ -167,6 +178,8 @@ func (m *AliasManager) Remove(addr netip.Prefix) error {
 // remove: IPv4 addresses that are usable addresses of the pool, excluding
 // protected ones (see [AliasManager.Cleanup]).
 func (m *AliasManager) List() ([]netip.Prefix, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	link, err := m.link()
 	if err != nil {
 		return nil, err
@@ -198,6 +211,8 @@ func (m *AliasManager) List() ([]netip.Prefix, error) {
 // Secondaries are removed before primaries so that removing a primary never
 // cascades to an in-pool alias that was still to be processed.
 func (m *AliasManager) Cleanup() ([]netip.Prefix, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	link, err := m.link()
 	if err != nil {
 		return nil, err
