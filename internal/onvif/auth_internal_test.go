@@ -28,11 +28,49 @@ func TestNonceCache(t *testing.T) {
 			t.Fatalf("add %s failed", k)
 		}
 	}
-	if len(c.seen) > 3 || len(c.order) > 3 {
+	if len(c.seen) > 3 || c.heap.Len() > 3 {
 		t.Errorf("cache grew beyond its limit: %d entries", len(c.seen))
 	}
 	if c.add("d", exp(t1), t1) {
 		t.Error("replay of d accepted")
+	}
+}
+
+func TestNonceCacheExpiryOrder(t *testing.T) {
+	c := newNonceCache(10)
+	t0 := time.Unix(1000, 0)
+	// Expiries are not in insertion order.
+	c.add("late", t0.Add(time.Hour), t0)
+	c.add("early", t0.Add(time.Minute), t0)
+	now := t0.Add(2 * time.Minute)
+	if !c.add("early", now.Add(time.Minute), now) {
+		t.Error("expired nonce not forgotten")
+	}
+	if c.add("late", now.Add(time.Minute), now) {
+		t.Error("live nonce forgotten")
+	}
+}
+
+// TestReplayAfterClockOffsetChange: the replay cache follows the device
+// clock, so a token stays rejected as long as it passes the Created check,
+// however far the real clock has moved.
+func TestReplayAfterClockOffsetChange(t *testing.T) {
+	a := newAuthenticator(5*time.Minute, "r")
+	realNow := time.Unix(1_000_000, 0)
+	a.now = func() time.Time { return realNow }
+	cred := Credentials{Username: "u", Password: "p"}
+	created := time.Unix(2_000_000, 0) // device clock far ahead (offset)
+	tok := &usernameToken{Username: "u", Created: created.UTC().Format(time.RFC3339)}
+	tok.Password.Type = wssPwText
+	tok.Password.Value = "p"
+	tok.Nonce.Value = "bm9uY2U="
+
+	if !a.checkWSSE(tok, cred, created) {
+		t.Fatal("first use rejected")
+	}
+	realNow = realNow.Add(time.Hour)
+	if a.checkWSSE(tok, cred, created.Add(4*time.Minute)) {
+		t.Error("replay accepted after the real clock moved on")
 	}
 }
 

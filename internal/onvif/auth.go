@@ -1,6 +1,7 @@
 package onvif
 
 import (
+	"container/heap"
 	"crypto/hmac"
 	"crypto/md5" // HTTP Digest (RFC 2617) as used by ONVIF clients requires MD5.
 	"crypto/rand"
@@ -40,8 +41,8 @@ type authenticator struct {
 	realm     string
 	key       []byte // HMAC key for HTTP Digest server nonces
 	nonces    *nonceCache
-	// now is the real clock used for server nonce age and replay cache expiry
-	// (not the device clock, which may be skewed by hooks).
+	// now is the real clock used for HTTP Digest server nonce age (not the
+	// device clock, which may be skewed by hooks).
 	now func() time.Time
 }
 
@@ -150,6 +151,11 @@ func (a *authenticator) checkWSSE(tok *usernameToken, cred Credentials, deviceNo
 		return false
 	}
 
+	// A replayed token passes the Created check only while
+	// deviceNow <= Created+tolerance, so the nonce is remembered until then,
+	// measured on the same (possibly skewed) device clock. Without Created
+	// there is no such bound and the nonce is remembered for one tolerance.
+	expires := deviceNow.Add(a.tolerance)
 	if created != "" {
 		t, err := parseCreated(created)
 		if err != nil {
@@ -158,9 +164,10 @@ func (a *authenticator) checkWSSE(tok *usernameToken, cred Credentials, deviceNo
 		if d := deviceNow.Sub(t); d > a.tolerance || d < -a.tolerance {
 			return false
 		}
+		expires = t.Add(a.tolerance)
 	}
 	if nonce != "" {
-		if !a.nonces.add(cred.Username+"\x00"+string(raw), a.now().Add(2*a.tolerance), a.now()) {
+		if !a.nonces.add(cred.Username+"\x00"+string(raw), expires, deviceNow) {
 			return false // replayed nonce
 		}
 	}
@@ -302,15 +309,19 @@ func constEq(a, b string) bool {
 
 const nonceCacheSize = 8192
 
-// nonceCache remembers WS-Security nonces to detect replays. Entries are kept
-// in insertion order; since every entry lives for the same duration, the
-// oldest entry always expires first. When the cache is full the oldest entry
-// is evicted even if it has not expired yet, bounding memory under floods.
+// nonceCache remembers WS-Security nonces to detect replays. Entries are
+// pruned in expiry order with a min-heap, since expiries depend on the
+// client's Created and are not monotonic.
+//
+// Limitations: when the cache holds maxEntries live nonces, the one closest
+// to expiry is evicted early (bounding memory under floods), so a replay of
+// it is no longer detected. A pruned nonce is also forgotten if the device
+// clock later moves backwards (e.g. Hooks.ClockOffset decreases).
 type nonceCache struct {
-	mu    sync.Mutex
-	max   int
-	seen  map[string]time.Time
-	order []string
+	mu   sync.Mutex
+	max  int
+	seen map[string]time.Time
+	heap expiryHeap
 }
 
 func newNonceCache(maxEntries int) *nonceCache {
@@ -318,22 +329,37 @@ func newNonceCache(maxEntries int) *nonceCache {
 }
 
 // add records key until expires. It returns false if key is already
-// recorded and not expired.
+// recorded and not expired at now.
 func (c *nonceCache) add(key string, expires, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for len(c.order) > 0 {
-		head := c.order[0]
-		if exp, ok := c.seen[head]; ok && now.Before(exp) && len(c.order) < c.max {
-			break
-		}
-		delete(c.seen, head)
-		c.order = c.order[1:]
+	for c.heap.Len() > 0 && (!now.Before(c.heap[0].expires) || c.heap.Len() >= c.max) {
+		e := heap.Pop(&c.heap).(nonceEntry)
+		delete(c.seen, e.key)
 	}
-	if exp, ok := c.seen[key]; ok && now.Before(exp) {
+	if _, ok := c.seen[key]; ok {
 		return false
 	}
 	c.seen[key] = expires
-	c.order = append(c.order, key)
+	heap.Push(&c.heap, nonceEntry{key: key, expires: expires})
 	return true
+}
+
+type nonceEntry struct {
+	key     string
+	expires time.Time
+}
+
+// expiryHeap is a container/heap of nonce entries, earliest expiry first.
+type expiryHeap []nonceEntry
+
+func (h expiryHeap) Len() int           { return len(h) }
+func (h expiryHeap) Less(i, j int) bool { return h[i].expires.Before(h[j].expires) }
+func (h expiryHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *expiryHeap) Push(x any)        { *h = append(*h, x.(nonceEntry)) }
+func (h *expiryHeap) Pop() any {
+	old := *h
+	e := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return e
 }
