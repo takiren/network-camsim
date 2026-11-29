@@ -286,6 +286,11 @@ func TestChangedFiresOnInjectAndExpiry(t *testing.T) {
 
 func TestRunNotifiesScheduledChange(t *testing.T) {
 	s, c := newTestState()
+	_ = s.SetScenario(Scenario{Steps: []Step{{After: sec(60), Set: Set{Freeze: &Freeze{}}, For: sec(30)}}})
+	// Drain the wake left by SetScenario so that Run registers exactly one
+	// timer and then parks on it. Every Advance below happens only after
+	// Run is parked, so no timer is registered against an advanced clock.
+	<-s.wake
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	wg.Go(func() { s.Run(ctx) })
@@ -303,10 +308,6 @@ func TestRunNotifiesScheduledChange(t *testing.T) {
 		}
 	}
 
-	// Run is idle (no timer). SetScenario wakes it and it registers exactly
-	// one timer. Every Advance happens only after Run is parked on a timer,
-	// so the timer is never registered against an already advanced clock.
-	_ = s.SetScenario(Scenario{Steps: []Step{{After: sec(60), Set: Set{Freeze: &Freeze{}}, For: sec(30)}}})
 	c.BlockUntilWaiters(1)
 	ch := s.Changed()
 	c.Advance(60 * time.Second)

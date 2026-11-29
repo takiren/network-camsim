@@ -303,10 +303,11 @@ func (s *State) refreshLocked() *Snapshot {
 			p.active = append(p.active, a)
 		}
 	}
-	if old := s.snap.Load(); old.Faults != p.Faults || old.DisconnectSeq != p.DisconnectSeq {
+	old := s.snap.Swap(p)
+	// Notify only after publishing, so woken readers see the new snapshot.
+	if old.Faults != p.Faults || old.DisconnectSeq != p.DisconnectSeq {
 		close(s.changed)
 		s.changed = make(chan struct{})
 	}
-	s.snap.Store(p)
 	return p
 }
