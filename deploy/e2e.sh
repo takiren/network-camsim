@@ -11,7 +11,15 @@
 #     alias left in the pool at startup, adds one alias per camera and
 #     removes them all on shutdown.
 #
-# Everything is torn down on exit. Set KEEP=1 to leave it running.
+# Containers and the network are torn down on exit (also on Ctrl-C / SIGTERM).
+# Set KEEP=1 to leave them running. The images network-camsim:dev (the same
+# tag compose builds) and camsim-e2e-ffmpeg are kept as a build cache; remove
+# them with `docker rmi network-camsim:dev camsim-e2e-ffmpeg`.
+#
+# CAUTION: this uses the fixed names of deploy/compose.yaml (project and
+# network "camsim", 172.30.0.0/16) and runs `docker compose down` at the end.
+# It refuses to start if a "camsim" network or camsim-e2e-* container
+# already exists, so stop your own camsim environment first.
 set -eu
 
 cd "$(dirname "$0")"
@@ -31,7 +39,7 @@ cleanup() {
 	if [ "$status" -ne 0 ]; then
 		log "logs (exit status $status)"
 		$compose logs --no-color camsim || true
-		docker logs "$cam" 2>&1 || true
+		if docker inspect "$cam" >/dev/null 2>&1; then docker logs "$cam" 2>&1 || true; fi
 	fi
 	if [ "${KEEP:-0}" = 1 ]; then
 		return
@@ -39,7 +47,19 @@ cleanup() {
 	docker rm -f "$cam" "$netns" >/dev/null 2>&1 || true
 	$compose down --volumes --remove-orphans >/dev/null 2>&1 || true
 }
+
+# Refuse to touch an environment this script did not create.
+if docker network inspect camsim >/dev/null 2>&1; then
+	fail "a docker network named \"camsim\" already exists (is camsim running?); stop it first: docker compose -f deploy/compose.yaml down"
+fi
+if [ -n "$(docker ps -aq --filter "name=^($netns|$cam)\$")" ]; then
+	fail "$netns or $cam already exists; remove it first: docker rm -f $netns $cam"
+fi
+
 trap cleanup EXIT
+# dash does not run the EXIT trap when killed by a signal: exit explicitly.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # probe URL TRANSPORT: prints "codec,width,height" of the video stream.
 probe() {
@@ -99,7 +119,11 @@ $compose stop camsim
 docker run -d --name "$netns" --network camsim --ip 172.30.0.20 --cap-add NET_ADMIN \
 	"$ffmpeg_image" sleep 600 >/dev/null
 docker exec "$netns" ip addr add 172.30.1.200/16 dev eth0 label eth0:cs
-docker run -d --name "$cam" --network "container:$netns" --cap-add NET_ADMIN network-camsim:dev >/dev/null
+# Same hardening as deploy/compose.yaml.
+docker run -d --name "$cam" --network "container:$netns" \
+	--cap-drop ALL --cap-add NET_ADMIN --cap-add NET_BIND_SERVICE \
+	--security-opt no-new-privileges:true --read-only \
+	network-camsim:dev >/dev/null
 expect_stream rtsp://admin:admin@172.30.1.1/stream1 tcp
 docker logs "$cam" 2>&1 | grep -q 'removed stale camera ip aliases.*172.30.1.200' ||
 	fail "stale alias not reported as removed"
