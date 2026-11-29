@@ -33,8 +33,9 @@ type SourceSpec struct {
 
 // LoadSources parses every source of the configuration. Frame rates must be
 // whole numbers (the media clock ticks at an integral rate). A missing
-// snapshot file is not an error (the cameras then have no snapshot), but an
-// unreadable or non-JPEG one is.
+// snapshot file at the default path (config.DefaultSnapshotPath) is not an
+// error (the cameras then have no snapshot); a missing file at any other
+// path, which was set explicitly, is, as is an unreadable or non-JPEG one.
 func LoadSources(sources map[string]config.Source) (map[string]SourceSpec, error) {
 	names := make([]string, 0, len(sources))
 	for n := range sources {
@@ -54,7 +55,7 @@ func LoadSources(sources map[string]config.Source) (map[string]SourceSpec, error
 			errs = append(errs, fmt.Errorf("source %q: %w", n, err))
 			continue
 		}
-		snap, err := loadSnapshot(s.Snapshot)
+		snap, err := loadSnapshot(s.Snapshot, s.Snapshot != config.DefaultSnapshotPath(s.File))
 		if err != nil {
 			errs = append(errs, fmt.Errorf("source %q: %w", n, err))
 			continue

@@ -28,15 +28,19 @@ import (
 	"github.com/takiren/network-camsim/internal/config"
 )
 
-const snapshotFixture = "../media/testdata/160x120_15fps_gop15.jpg"
+const (
+	snapshotFixture = "../media/testdata/160x120_15fps_gop15.jpg"
+	noSnapFixture   = "../media/testdata/160x120_slices4.h264"
+)
 
 // newHTTPTestManager returns a manager whose path strategy also serves
 // ONVIF/HTTP on a random port. Source "a" has a snapshot, "nosnap" has none.
 func newHTTPTestManager(t *testing.T, advertise string) (*Manager, *PathStrategy) {
 	t.Helper()
 	specs, err := LoadSources(map[string]config.Source{
-		"a":      {File: fixture, FPS: 15, Snapshot: snapshotFixture},
-		"nosnap": {File: fixture, FPS: 15, Snapshot: "missing.jpg"},
+		"a": {File: fixture, FPS: 15, Snapshot: snapshotFixture},
+		// The default snapshot path of this fixture does not exist.
+		"nosnap": {File: noSnapFixture, FPS: 15, Snapshot: config.DefaultSnapshotPath(noSnapFixture)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -471,26 +475,38 @@ func TestPathOptionsHTTPFromConfig(t *testing.T) {
 }
 
 func TestLoadSnapshot(t *testing.T) {
-	if b, err := loadSnapshot(""); b != nil || err != nil {
+	if b, err := loadSnapshot("", true); b != nil || err != nil {
 		t.Errorf("empty path: %v, %v", b, err)
 	}
-	if b, err := loadSnapshot(filepath.Join(t.TempDir(), "missing.jpg")); b != nil || err != nil {
-		t.Errorf("missing file: %v, %v", b, err)
+	missing := filepath.Join(t.TempDir(), "missing.jpg")
+	if b, err := loadSnapshot(missing, false); b != nil || err != nil {
+		t.Errorf("missing optional file: %v, %v", b, err)
+	}
+	if _, err := loadSnapshot(missing, true); err == nil {
+		t.Error("missing required file accepted")
 	}
 	notJPEG := filepath.Join(t.TempDir(), "x.jpg")
 	if err := os.WriteFile(notJPEG, []byte("hello"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadSnapshot(notJPEG); err == nil {
+	if _, err := loadSnapshot(notJPEG, false); err == nil {
 		t.Error("non-JPEG accepted")
 	}
-	if _, err := loadSnapshot(t.TempDir()); err == nil {
+	if _, err := loadSnapshot(t.TempDir(), false); err == nil {
 		t.Error("directory accepted")
 	}
-	if b, err := loadSnapshot(snapshotFixture); err != nil || len(b) == 0 {
+	if b, err := loadSnapshot(snapshotFixture, true); err != nil || len(b) == 0 {
 		t.Errorf("fixture: %d bytes, %v", len(b), err)
 	}
 	if _, err := LoadSources(map[string]config.Source{"x": {File: fixture, FPS: 15, Snapshot: notJPEG}}); err == nil || !strings.Contains(err.Error(), `source "x"`) {
 		t.Errorf("LoadSources with a bad snapshot: %v", err)
+	}
+	// An explicitly set snapshot must exist; the default one need not.
+	if _, err := LoadSources(map[string]config.Source{"x": {File: fixture, FPS: 15, Snapshot: missing}}); err == nil || !strings.Contains(err.Error(), `source "x"`) {
+		t.Errorf("LoadSources with a missing explicit snapshot: %v", err)
+	}
+	specs, err := LoadSources(map[string]config.Source{"x": {File: noSnapFixture, FPS: 15, Snapshot: config.DefaultSnapshotPath(noSnapFixture)}})
+	if err != nil || specs["x"].Snapshot != nil {
+		t.Errorf("LoadSources with a missing default snapshot: %v", err)
 	}
 }

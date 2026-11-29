@@ -44,15 +44,15 @@ func httpOptionsFromTolerance(d time.Duration) HTTPOptions {
 	return HTTPOptions{AuthTimeTolerance: d}
 }
 
-// loadSnapshot reads a JPEG snapshot. An empty path or a missing file yields
-// nil without error.
-func loadSnapshot(path string) ([]byte, error) {
+// loadSnapshot reads a JPEG snapshot. An empty path yields nil without
+// error, and so does a missing file unless required is set.
+func loadSnapshot(path string, required bool) ([]byte, error) {
 	if path == "" {
 		return nil, nil
 	}
 	fi, err := os.Stat(path)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist) && !required:
 		return nil, nil
 	case err != nil:
 		return nil, fmt.Errorf("snapshot: %w", err)
