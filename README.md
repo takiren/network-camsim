@@ -25,6 +25,7 @@ ffplay -rtsp_transport tcp rtsp://admin:admin@127.0.0.1:8554/entrance/stream1
 - カメラは `rtsp://<host>:8554/<name>/stream1` で配信されます。TCP interleaved と UDP ユニキャストに対応し、認証は Digest です
 - ONVIF (Device / Media) は `http://<host>:8080/onvif/<name>/device_service`、スナップショットは `http://<host>:8080/<name>/snapshot.jpg` です。認証情報は RTSP と共通です (ONVIF は WS-Security UsernameToken か HTTP Digest、スナップショットは HTTP Digest)
 - ONVIF の応答に含める URL のホストは、リクエストの `Host` ヘッダから作ります。`network.path.advertise_host` を設定するとそちらを使います
+- Docker などでポートを公開するときは、RTSP (8554) をホスト側でも同じ番号で公開してください。`GetStreamUri` が返す URL のポートは、常に設定の `rtsp_port` です (HTTP 側の URL は、クライアントが接続したポートを使います。`advertise_host` を設定した場合は、どちらも設定値のポートになります)。詳しくは [docs/design.md](docs/design.md) の 4.3 を参照してください
 - `Ctrl-C` (SIGINT) / SIGTERM で停止します
 
 ## 使い方 (ip モード, docker compose)

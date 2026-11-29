@@ -113,6 +113,11 @@ networks:
 | path | `rtsp://<host>:8554/<name>/stream1` | `http://<host>:8080/onvif/<name>/device_service` |
 | port | `rtsp://<host>:8554/<name>/stream1` | `http://<host>:<18000+n>/onvif/device_service` |
 
+- `advertise_host` が空のとき、HTTP の URL (XAddr、スナップショット) には `Host` ヘッダの値を **ポートごと** そのまま使う。クライアントが実際に到達した host:port なので、HTTP のポートをマッピングで付け替えても使える
+- RTSP の URL (`GetStreamUri`) は、`Host` のホスト部分に設定の `rtsp_port` を付ける。外側の RTSP ポートは知りようがないため、`-p 18554:8554` のように RTSP のポートを付け替えると、返す URL がそのままでは使えない。RTSP は外側でも同じ番号で公開する
+- `advertise_host` を指定した場合、ポートはどちらも設定値 (`onvif_port` / `rtsp_port`) になる。したがって、ホスト側でも同じ番号で公開する必要がある
+- `Host` が空、またはホスト部が空や角かっこ無しの IPv6 など使えない値のときは、接続のローカルアドレスを使う
+
 ## 5. メディア
 
 ### 5.1 ソース
