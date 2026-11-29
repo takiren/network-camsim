@@ -196,6 +196,43 @@ func TestParseSEIStartsAccessUnit(t *testing.T) {
 	}
 }
 
+func TestParseReordersPartialParameterSets(t *testing.T) {
+	// The second IDR carries only an SPS; the result must be SPS, PPS, ...
+	var nalus [][]byte
+	seenSlice := false
+	for _, n := range fixtureNALUs(t) {
+		switch naluType(n) {
+		case h264.NALUTypePPS:
+			if seenSlice {
+				continue
+			}
+		case h264.NALUTypeIDR, h264.NALUTypeNonIDR:
+			seenSlice = true
+		}
+		nalus = append(nalus, n)
+	}
+	s, err := Parse(annexB(t, nalus))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	au := s.aus[15]
+	if !au.idr {
+		t.Fatal("au[15] is not IDR")
+	}
+	var types []h264.NALUType
+	for _, n := range au.nalus {
+		types = append(types, naluType(n))
+	}
+	if len(types) < 3 || types[0] != h264.NALUTypeSPS || types[1] != h264.NALUTypePPS {
+		t.Fatalf("au[15] NALU types = %v, want SPS, PPS, ...", types)
+	}
+	for _, typ := range types[2:] {
+		if typ == h264.NALUTypeSPS || typ == h264.NALUTypePPS {
+			t.Errorf("au[15] has a duplicate parameter set: %v", types)
+		}
+	}
+}
+
 func TestParseDropsAUD(t *testing.T) {
 	aud := []byte{0x09, 0xf0}
 	var nalus [][]byte

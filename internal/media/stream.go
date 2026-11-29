@@ -276,8 +276,9 @@ func (s *Stream) PPS() []byte { return s.pps }
 // Info returns a description of the video.
 func (s *Stream) Info() Info { return s.info }
 
-// withParameterSets returns nalus with SPS and PPS in front unless both are
-// already present.
+// withParameterSets returns nalus unchanged if it carries both SPS and PPS.
+// Otherwise it returns a new slice ordered [SPS, PPS, other NAL units...],
+// dropping any in-band parameter set so the order is always SPS before PPS.
 func withParameterSets(nalus [][]byte, sps, pps []byte) [][]byte {
 	var hasSPS, hasPPS bool
 	for _, n := range nalus {
@@ -292,13 +293,15 @@ func withParameterSets(nalus [][]byte, sps, pps []byte) [][]byte {
 		return nalus
 	}
 	out := make([][]byte, 0, len(nalus)+2)
-	if !hasSPS {
-		out = append(out, sps)
+	out = append(out, sps, pps)
+	for _, n := range nalus {
+		switch h264.NALUType(n[0] & 0x1f) {
+		case h264.NALUTypeSPS, h264.NALUTypePPS:
+		default:
+			out = append(out, n)
+		}
 	}
-	if !hasPPS {
-		out = append(out, pps)
-	}
-	return append(out, nalus...)
+	return out
 }
 
 // splitAnnexB splits an Annex-B byte stream into NAL units without start
