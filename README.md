@@ -40,9 +40,17 @@ docker compose -f deploy/compose.yaml down
 ```
 
 - 設定は [deploy/camsim.yaml](deploy/camsim.yaml) です (compose が `/etc/camsim/camsim.yaml` にマウントします)。編集したら `docker compose -f deploy/compose.yaml restart camsim` で反映します
-- 設定ファイルは other から読める権限 (`0644` など) にしてください。compose は `cap_drop: [ALL]` で動かすため、コンテナ内の root でも、別の uid が所有する `0600` のファイルは読めず `permission denied` で起動に失敗します (パスワードを他のユーザーから隠したい場合は、ホスト側で親ディレクトリを 0700 などにしてください。bind mount はコンテナ側からディレクトリを辿らないので影響しません)
+- 設定ファイルは other から読める権限 (`0644` など) にしてください。compose は `cap_drop: [ALL]` で動かすため、コンテナ内の root でも、別の uid が所有する `0600` のファイルは読めず `permission denied` で起動に失敗します (パスワードを他のユーザーから隠したい場合は、ホスト側で親ディレクトリを 0700 などにしてください。この回避策は、compose.yaml のように設定ファイルを**ファイル単位で** bind mount している場合に限って成り立ちます。bind mount はコンテナ側からホストのディレクトリを辿らないためです。ディレクトリごとマウントすると、0700 のディレクトリはコンテナ内から読めません)
 - compose ネットワーク `camsim` は `172.30.0.0/16` で、camsim 本体は `172.30.0.10` です。カメラの IP は `network.ip.pool` (`172.30.1.0/24`) から、設定に書いた順に若い番号を割り当てます (`ip:` で固定も可)。camsim がコンテナの `eth0` に IP エイリアスとして追加するため、`cap_add: [NET_ADMIN]` が必要です
 - 各カメラは `<ip>:554` で RTSP、`<ip>:8000/8001` で UDP の RTP/RTCP を使います
+- ONVIF (Device / Media) は `http://<ip>/onvif/device_service` と `http://<ip>/onvif/media_service`、スナップショットは `http://<ip>/snapshot.jpg` です (`onvif.port`、既定 80)。認証は path モードと同じです。ONVIF の応答に含める URL は、`Host` ヘッダに関係なくカメラの IP で作ります (`GetStreamUri` は `rtsp://<ip>/stream1`)
+
+  ```sh
+  curl --digest -u admin:admin -H 'Content-Type: application/soap+xml' \
+    -d '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><GetStreamUri xmlns="http://www.onvif.org/ver10/media/wsdl"><ProfileToken>main</ProfileToken></GetStreamUri></s:Body></s:Envelope>' \
+    http://172.30.1.1/onvif/media_service
+  curl --digest -u admin:admin -o snap.jpg http://172.30.1.1/snapshot.jpg
+  ```
 - 起動時に、前回の実行で残ったプール内のエイリアスを掃除します。停止時 (SIGTERM) にはエイリアスを外します
 - 別の compose プロジェクトのアプリからは、`camsim` ネットワークに参加させて使います
 
@@ -55,7 +63,7 @@ docker compose -f deploy/compose.yaml down
       external: true
   ```
 
-- `deploy/e2e.sh` は compose で起動し、別コンテナから `ffprobe` で複数のカメラを確認する E2E テストです (CI でも実行します)
+- `deploy/e2e.sh` は compose で起動し、別コンテナから `ffprobe` で複数のカメラを、`curl` で ONVIF とスナップショットを確認する E2E テストです (CI でも実行します)
 
 ip モードは Linux でのみ動きます。macOS で `camsim serve` を直接実行する場合は path モードを使ってください。
 
