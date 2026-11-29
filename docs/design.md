@@ -211,7 +211,7 @@ ONVIF は制御と検出のための規格で、映像そのものは RTSP/RTP �
 | `idr_only` | IDR だけを送って実質的に低 fps にする。fps を任意の値に下げる機能は、別の fps でエンコードしたソースへの切り替えで後から実現する |
 | `ts_jump` | RTP タイムスタンプを不連続にする |
 | `rtsp_error` | 指定したメソッドに指定したステータス (例: DESCRIBE に 503) を返す |
-| `auth_fail` | 正しい認証情報でも 401 を返す (RTSP と ONVIF の両方) |
+| `auth_fail` | 正しい認証情報でも認証失敗として扱う。RTSP は 401。ONVIF は失敗した方式に応じた応答 (HTTP Digest または資格情報なしなら 401 + `WWW-Authenticate`、WS-Security なら 400 + `ter:NotAuthorized`)。PRE_AUTH アクションには効かない |
 | `onvif_error` / `onvif_delay` | ONVIF の応答を Fault にする、または遅らせる (アクション単位で指定可) |
 | `clock_skew` | `GetSystemDateAndTime` の時刻をずらす (WS-Security の時刻ずれ検証のテスト用) |
 

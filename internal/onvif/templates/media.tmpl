@@ -1,0 +1,67 @@
+{{- /* Media service ver10 (trt) responses. Data: *view. See soap.tmpl for rules. */ -}}
+
+{{define "trt:caps" -}}
+<trt:Capabilities SnapshotUri="{{.HasSnapshot}}" Rotation="false" VideoSourceMode="false" OSD="false"><trt:ProfileCapabilities MaximumNumberOfProfiles="1"/><trt:StreamingCapabilities RTPMulticast="false" RTP_TCP="true" RTP_RTSP_TCP="true" NonAggregateControl="false" NoRTSPStreaming="false"/></trt:Capabilities>
+{{- end}}
+
+{{define "trt:GetServiceCapabilities" -}}
+<trt:GetServiceCapabilitiesResponse>{{template "trt:caps" .}}</trt:GetServiceCapabilitiesResponse>
+{{- end}}
+
+{{define "profile" -}}
+<tt:Name>{{x .ProfileName}}</tt:Name>{{template "vsc" (wrap "tt:VideoSourceConfiguration" .)}}{{template "vec" (wrap "tt:VideoEncoderConfiguration" .)}}
+{{- end}}
+
+{{define "trt:GetProfiles" -}}
+<trt:GetProfilesResponse><trt:Profiles token="{{x .ProfileToken}}" fixed="true">{{template "profile" .}}</trt:Profiles></trt:GetProfilesResponse>
+{{- end}}
+
+{{define "trt:GetProfile" -}}
+<trt:GetProfileResponse><trt:Profile token="{{x .ProfileToken}}" fixed="true">{{template "profile" .}}</trt:Profile></trt:GetProfileResponse>
+{{- end}}
+
+{{- /* vsc and vec take (wrap "<qualified element name>" view) */ -}}
+
+{{define "vsc" -}}
+<{{.Name}} token="{{x .T.VSCToken}}"><tt:Name>{{x .T.VSCToken}}</tt:Name><tt:UseCount>1</tt:UseCount><tt:SourceToken>{{x .T.VideoSourceToken}}</tt:SourceToken><tt:Bounds x="0" y="0" width="{{.T.Video.Width}}" height="{{.T.Video.Height}}"/></{{.Name}}>
+{{- end}}
+
+{{define "vec" -}}
+<{{.Name}} token="{{x .T.VECToken}}"><tt:Name>{{x .T.VECToken}}</tt:Name><tt:UseCount>1</tt:UseCount><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>{{.T.Video.Width}}</tt:Width><tt:Height>{{.T.Video.Height}}</tt:Height></tt:Resolution><tt:Quality>5</tt:Quality><tt:RateControl><tt:FrameRateLimit>{{.T.FrameRateLimit}}</tt:FrameRateLimit><tt:EncodingInterval>1</tt:EncodingInterval><tt:BitrateLimit>{{.T.Video.BitrateKbps}}</tt:BitrateLimit></tt:RateControl><tt:H264><tt:GovLength>{{.T.Video.GOPLength}}</tt:GovLength><tt:H264Profile>{{x .T.Video.H264Profile}}</tt:H264Profile></tt:H264><tt:Multicast><tt:Address><tt:Type>IPv4</tt:Type><tt:IPv4Address>0.0.0.0</tt:IPv4Address></tt:Address><tt:Port>0</tt:Port><tt:TTL>1</tt:TTL><tt:AutoStart>false</tt:AutoStart></tt:Multicast><tt:SessionTimeout>PT60S</tt:SessionTimeout></{{.Name}}>
+{{- end}}
+
+{{define "trt:GetVideoSources" -}}
+<trt:GetVideoSourcesResponse><trt:VideoSources token="{{x .VideoSourceToken}}"><tt:Framerate>{{num .Video.FPS}}</tt:Framerate><tt:Resolution><tt:Width>{{.Video.Width}}</tt:Width><tt:Height>{{.Video.Height}}</tt:Height></tt:Resolution></trt:VideoSources></trt:GetVideoSourcesResponse>
+{{- end}}
+
+{{define "trt:GetVideoSourceConfigurations" -}}
+<trt:GetVideoSourceConfigurationsResponse>{{template "vsc" (wrap "trt:Configurations" .)}}</trt:GetVideoSourceConfigurationsResponse>
+{{- end}}
+
+{{define "trt:GetVideoSourceConfiguration" -}}
+<trt:GetVideoSourceConfigurationResponse>{{template "vsc" (wrap "trt:Configuration" .)}}</trt:GetVideoSourceConfigurationResponse>
+{{- end}}
+
+{{define "trt:GetVideoEncoderConfigurations" -}}
+<trt:GetVideoEncoderConfigurationsResponse>{{template "vec" (wrap "trt:Configurations" .)}}</trt:GetVideoEncoderConfigurationsResponse>
+{{- end}}
+
+{{define "trt:GetVideoEncoderConfiguration" -}}
+<trt:GetVideoEncoderConfigurationResponse>{{template "vec" (wrap "trt:Configuration" .)}}</trt:GetVideoEncoderConfigurationResponse>
+{{- end}}
+
+{{define "trt:GetVideoEncoderConfigurationOptions" -}}
+<trt:GetVideoEncoderConfigurationOptionsResponse><trt:Options><tt:QualityRange><tt:Min>5</tt:Min><tt:Max>5</tt:Max></tt:QualityRange><tt:H264><tt:ResolutionsAvailable><tt:Width>{{.Video.Width}}</tt:Width><tt:Height>{{.Video.Height}}</tt:Height></tt:ResolutionsAvailable><tt:GovLengthRange><tt:Min>{{.Video.GOPLength}}</tt:Min><tt:Max>{{.Video.GOPLength}}</tt:Max></tt:GovLengthRange><tt:FrameRateRange><tt:Min>{{.FrameRateLimit}}</tt:Min><tt:Max>{{.FrameRateLimit}}</tt:Max></tt:FrameRateRange><tt:EncodingIntervalRange><tt:Min>1</tt:Min><tt:Max>1</tt:Max></tt:EncodingIntervalRange><tt:H264ProfilesSupported>{{x .Video.H264Profile}}</tt:H264ProfilesSupported></tt:H264></trt:Options></trt:GetVideoEncoderConfigurationOptionsResponse>
+{{- end}}
+
+{{define "trt:GetStreamUri" -}}
+<trt:GetStreamUriResponse>{{template "mediauri" .StreamURI}}</trt:GetStreamUriResponse>
+{{- end}}
+
+{{define "trt:GetSnapshotUri" -}}
+<trt:GetSnapshotUriResponse>{{template "mediauri" .SnapshotURI}}</trt:GetSnapshotUriResponse>
+{{- end}}
+
+{{define "mediauri" -}}
+<trt:MediaUri><tt:Uri>{{x .}}</tt:Uri><tt:InvalidAfterConnect>false</tt:InvalidAfterConnect><tt:InvalidAfterReboot>false</tt:InvalidAfterReboot><tt:Timeout>PT0S</tt:Timeout></trt:MediaUri>
+{{- end}}
