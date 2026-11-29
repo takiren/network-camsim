@@ -372,3 +372,20 @@ func TestDisconnectSeqMonotonicAcrossSetScenario(t *testing.T) {
 		t.Fatalf("seq=%d", got)
 	}
 }
+
+func TestPeriodicDisconnect(t *testing.T) {
+	// The documented "disconnect every 10 seconds" scenario.
+	s, c := newTestState()
+	if err := s.SetScenario(Scenario{Loop: true, Steps: []Step{{Set: Set{Disconnect: &Disconnect{}}, For: sec(10)}}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := uint64(1); i <= 5; i++ {
+		if got := s.Snapshot().DisconnectSeq; got != i {
+			t.Fatalf("seq=%d want %d", got, i)
+		}
+		if !s.Snapshot().Faults.IsEmpty() {
+			t.Fatal("disconnect must not leave a lasting fault")
+		}
+		c.Advance(10 * time.Second)
+	}
+}

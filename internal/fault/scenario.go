@@ -9,6 +9,10 @@ import (
 // Step is one entry of a Scenario: the faults in Set become active After the
 // scenario starts and stay active For long. A zero For means "until the end"
 // (only allowed without Loop, except for disconnect-only steps).
+//
+// A disconnect fires once at After; For does not make it last. For still
+// counts toward the loop cycle length (see Scenario.Loop), which is how a
+// periodic disconnect is written.
 type Step struct {
 	After Duration `yaml:"after" json:"after"`
 	Set   `yaml:",inline"`
@@ -39,7 +43,14 @@ func (st *Step) activeAt(o time.Duration) bool {
 // empty scenario.
 type Scenario struct {
 	// Loop restarts the scenario after its last step ends. The cycle length
-	// is the latest end (After+For) of all steps.
+	// is the latest end (After+For) of all steps, including disconnect-only
+	// steps. For example, a disconnect every 10 seconds is:
+	//
+	//	loop: true
+	//	steps:
+	//	  - after: 0s
+	//	    disconnect: {}
+	//	    for: 10s
 	Loop  bool   `yaml:"loop,omitempty" json:"loop,omitempty"`
 	Steps []Step `yaml:"steps,omitempty" json:"steps,omitempty"`
 }
