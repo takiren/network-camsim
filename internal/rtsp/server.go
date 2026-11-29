@@ -333,8 +333,15 @@ func (h *handler) OnGetParameter(*gortsplib.ServerHandlerOnGetParameterCtx) (*ba
 }
 
 // OnStreamWriteError implements gortsplib.ServerHandlerOnStreamWriteError.
+// A stalled client triggers one error per packet, so logging is rate limited
+// per session.
 func (h *handler) OnStreamWriteError(ctx *gortsplib.ServerHandlerOnStreamWriteErrorCtx) {
-	h.log.Warn("rtsp: write error", "error", ctx.Error)
+	sess, ok := ctx.Session.UserData().(*session)
+	if !ok {
+		h.log.Warn("rtsp: write error", "error", ctx.Error)
+		return
+	}
+	sess.logWriteError(ctx.Error)
 }
 
 // errAuth is returned with 401 responses. gortsplib treats

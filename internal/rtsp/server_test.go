@@ -633,3 +633,25 @@ func TestPauseInterruptsBlockingHook(t *testing.T) {
 		t.Fatal("hook context not canceled on PAUSE")
 	}
 }
+
+func TestWriteErrorLogIsRateLimited(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	sess := &session{mount: &mount{Mount: Mount{Label: "cam"}, srv: &Server{log: log}}}
+	for range 100 {
+		sess.logWriteError(errors.New("queue full"))
+	}
+	if n := bytes.Count(buf.Bytes(), []byte("write error")); n != 1 {
+		t.Fatalf("%d log lines, want 1:\n%s", n, buf.String())
+	}
+	sess.errMu.Lock()
+	sess.errLogged = sess.errLogged.Add(-writeErrorLogInterval)
+	sess.errMu.Unlock()
+	sess.logWriteError(errors.New("queue full"))
+	if n := bytes.Count(buf.Bytes(), []byte("write error")); n != 2 {
+		t.Fatalf("%d log lines, want 2:\n%s", n, buf.String())
+	}
+	if !bytes.Contains(buf.Bytes(), []byte("suppressed=99")) {
+		t.Errorf("suppressed count missing:\n%s", buf.String())
+	}
+}

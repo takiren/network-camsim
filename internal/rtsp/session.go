@@ -31,6 +31,11 @@ type session struct {
 	done      chan struct{} // closed when the session is closed
 	closeOnce sync.Once
 
+	// Write error log rate limiting (see logWriteError).
+	errMu      sync.Mutex
+	errLogged  time.Time
+	errDropped int
+
 	mu     sync.Mutex
 	closed bool
 	hook   SessionHook        // created at the first PLAY
@@ -159,6 +164,28 @@ func (s *session) send(ctx context.Context, sub *media.Subscription, hook Sessio
 			}
 		}
 	}
+}
+
+// writeErrorLogInterval is the minimum interval between two write error
+// logs of one session.
+const writeErrorLogInterval = 10 * time.Second
+
+// logWriteError logs a write error unless one was logged for this session
+// less than writeErrorLogInterval ago; suppressed errors are counted and
+// reported with the next log line.
+func (s *session) logWriteError(err error) {
+	s.errMu.Lock()
+	now := time.Now()
+	if !s.errLogged.IsZero() && now.Sub(s.errLogged) < writeErrorLogInterval {
+		s.errDropped++
+		s.errMu.Unlock()
+		return
+	}
+	dropped := s.errDropped
+	s.errLogged, s.errDropped = now, 0
+	s.errMu.Unlock()
+	s.mount.srv.log.Warn("rtsp: write error", "mount", s.mount.Label, "remote", s.remote,
+		"error", err, "suppressed", dropped)
 }
 
 // ptsToDuration converts 90 kHz ticks to a duration without overflowing for
