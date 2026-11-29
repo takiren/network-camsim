@@ -240,6 +240,31 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
+func TestParseAPIPortConflict(t *testing.T) {
+	tests := []struct {
+		name string
+		doc  string
+		want string // empty: no error
+	}{
+		{"path: same as onvif_port", "api: {listen: \":8080\"}\n", "conflicts with network.path.onvif_port"},
+		{"path: same as rtsp_port on any address", "api: {listen: 0.0.0.0:8554}\n", "conflicts with network.path.rtsp_port"},
+		{"path: hostname vs any listen_host", "api: {listen: localhost:8080}\n", "conflicts with network.path.onvif_port"},
+		{"path: same host", "api: {listen: 127.0.0.1:8080}\nnetwork: {path: {listen_host: 127.0.0.1}}\n", "conflicts with network.path.onvif_port"},
+		{"path: different hosts", "api: {listen: 127.0.0.2:8080}\nnetwork: {path: {listen_host: 127.0.0.1}}\n", ""},
+		{"path: ip-mode ports are irrelevant", "api: {listen: \":80\"}\n", ""},
+		{"ip: any address on onvif port", "api: {listen: \":80\"}\nnetwork: {mode: ip}\n", "conflicts with onvif.port"},
+		{"ip: pool address on rtsp port", "api: {listen: 172.30.1.9:554}\nnetwork: {mode: ip}\n", "conflicts with rtsp.port"},
+		{"ip: own address outside pool", "api: {listen: 172.30.0.10:80}\nnetwork: {mode: ip}\n", ""},
+		{"ip: path ports are irrelevant", "api: {listen: \":8080\"}\nnetwork: {mode: ip}\n", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte(base + tt.doc))
+			checkErr(t, err, tt.want)
+		})
+	}
+}
+
 func TestParseReportsAllErrors(t *testing.T) {
 	doc := base + `network: {mode: ip}
 cameras:

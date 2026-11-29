@@ -25,6 +25,8 @@ func (c *Config) Validate() error {
 
 	if err := validateHostPort(c.API.Listen); err != nil {
 		add("api.listen: %v", err)
+	} else {
+		c.checkAPIPortConflict(add)
 	}
 
 	switch c.Network.Mode {
@@ -112,6 +114,46 @@ func (c *Config) validateIPNetwork(add func(string, ...any)) {
 		// Aliases must be on a network that contains the whole pool,
 		// otherwise some camera IPs would end up on another subnet.
 		add("network.ip.prefix_len: %d is narrower than the pool %s", n.PrefixLen, pool)
+	}
+}
+
+// checkAPIPortConflict reports api.listen sharing a TCP port with the camera
+// servers on an overlapping address. Different addresses on the same port
+// (e.g. API on 172.30.0.10:80, cameras on 172.30.1.x:80) are fine. It expects
+// api.listen to be a valid host:port.
+func (c *Config) checkAPIPortConflict(add func(string, ...any)) {
+	host, portStr, _ := net.SplitHostPort(c.API.Listen)
+	port, _ := strconv.Atoi(portStr)
+	apiAddr, apiErr := netip.ParseAddr(host)
+	apiAny := host == "" || (apiErr == nil && apiAddr.IsUnspecified())
+
+	type namedPort struct {
+		field string
+		port  int
+	}
+	var (
+		overlaps bool
+		ports    []namedPort
+	)
+	switch c.Network.Mode {
+	case ModeIP:
+		pool, err := netip.ParsePrefix(c.Network.IP.Pool)
+		overlaps = apiAny || (apiErr == nil && err == nil && pool.Contains(apiAddr.Unmap()))
+		ports = []namedPort{{"rtsp.port", c.RTSP.Port}, {"onvif.port", c.ONVIF.Port}}
+	case ModePath, ModePort:
+		lh := c.Network.Path.ListenHost
+		lhAddr, lhErr := netip.ParseAddr(lh)
+		overlaps = apiAny || lh == "" || (lhErr == nil && lhAddr.IsUnspecified()) || host == lh ||
+			(apiErr == nil && lhErr == nil && apiAddr.Unmap() == lhAddr.Unmap())
+		ports = []namedPort{{"network.path.rtsp_port", c.Network.Path.RTSPPort}, {"network.path.onvif_port", c.Network.Path.ONVIFPort}}
+	}
+	if !overlaps {
+		return
+	}
+	for _, p := range ports {
+		if p.port == port {
+			add("api.listen: port %d conflicts with %s", port, p.field)
+		}
 	}
 }
 
