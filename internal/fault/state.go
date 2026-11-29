@@ -79,10 +79,10 @@ type State struct {
 	// pastDisconnects counts disconnects fired by replaced scenarios, so
 	// that DisconnectSeq never decreases across SetScenario.
 	pastDisconnects uint64
-	scenario           Scenario
-	scenarioStart      time.Time
-	changed            chan struct{}
-	wake               chan struct{}
+	scenario        Scenario
+	scenarioStart   time.Time
+	changed         chan struct{}
+	wake            chan struct{}
 }
 
 // NewState returns an empty State. A nil clock means the system clock.
@@ -109,6 +109,10 @@ func (s *State) Snapshot() *Snapshot {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Another goroutine may have refreshed while we waited for the lock.
+	if p := s.snap.Load(); p.validUntil.IsZero() || s.clock.Now().Before(p.validUntil) {
+		return p
+	}
 	return s.refreshLocked()
 }
 
