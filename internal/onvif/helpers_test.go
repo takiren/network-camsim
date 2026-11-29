@@ -215,7 +215,13 @@ func digestAuthorization(challenge, pass, uri string) string {
 // the named parameters (e.g. "nc", "cnonce") from the header and hashing
 // them as empty strings.
 func digestAuthorizationOpts(challenge, realm, pass, uri string, omit ...string) string {
-	const user, method = "admin", http.MethodPost
+	return digestAuthorizationMethod(http.MethodPost, challenge, realm, pass, uri, omit...)
+}
+
+// digestAuthorizationMethod is digestAuthorizationOpts for a request with
+// the given method.
+func digestAuthorizationMethod(method, challenge, realm, pass, uri string, omit ...string) string {
+	const user = "admin"
 	m := digestNonceRE.FindStringSubmatch(challenge)
 	nonce := ""
 	if m != nil {

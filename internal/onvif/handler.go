@@ -297,3 +297,31 @@ func lookupAction(ns, local, path string) (Service, *actionDef) {
 	}
 	return "", nil
 }
+
+// Protect returns a handler that serves next only to clients authenticated
+// with HTTP Digest against the device credentials, using the same realm and
+// server nonces as the SOAP services. It is meant for the non-SOAP resources
+// of the camera, such as the JPEG snapshot. When authentication is disabled
+// (Device.Credentials reports enabled false) every request is served.
+//
+// Failures get HTTP 401 with a WWW-Authenticate Digest challenge
+// (stale=true when only the server nonce expired). Basic is not offered,
+// like RTSP (docs/design.md 9.2). Hooks are not applied.
+func (h *Handler) Protect(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		res := authOK
+		if cred, enabled := h.dev.Credentials(); enabled {
+			res = h.auth.authenticate(r, nil, cred, h.now())
+		}
+		switch res {
+		case authOK:
+			next.ServeHTTP(w, r)
+			return
+		case authStaleDigest:
+			w.Header().Set("WWW-Authenticate", h.auth.challenge(true))
+		default:
+			w.Header().Set("WWW-Authenticate", h.auth.challenge(false))
+		}
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	})
+}
