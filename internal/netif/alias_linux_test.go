@@ -244,12 +244,13 @@ func TestAliasCleanupPrivileged(t *testing.T) {
 		"172.30.0.10/16", // interface's own address (outside the pool)
 		"172.30.2.7/16",  // unrelated secondary outside the pool
 		"172.30.1.6/16",  // stale, unlabeled secondary inside the pool
-		"172.30.1.9/28",  // unlabeled primary inside the pool: protected
 	)
 	m, err := NewAliasManager("csimtest1", testPool)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Unlabeled primary inside the pool, appearing after startup: protected.
+	rawAdd(t, link, "172.30.1.9/28")
 	// Stale labeled aliases (as if left by a previous run).
 	for _, s := range []string{"172.30.1.5/32", "172.30.1.20/24"} {
 		if err := m.Add(netip.MustParsePrefix(s)); err != nil {
@@ -330,4 +331,55 @@ func TestAliasInterfaceGonePrivileged(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), name) {
 		t.Errorf("Add on deleted interface error = %v", err)
 	}
+}
+
+func TestAliasPoolOverlapPrivileged(t *testing.T) {
+	requirePrivileged(t)
+	newDummy(t, "csimtest4", "172.30.1.10/16")
+	_, err := NewAliasManager("csimtest4", testPool)
+	if !errors.Is(err, ErrPoolOverlap) {
+		t.Fatalf("NewAliasManager error = %v, want ErrPoolOverlap", err)
+	}
+	if !strings.Contains(err.Error(), "172.30.1.10/16") {
+		t.Errorf("error %q does not name the overlapping address", err)
+	}
+	// Secondaries inside the pool are stale aliases, not an overlap.
+	link := newDummy(t, "csimtest5", "172.30.0.10/16", "172.30.1.10/16")
+	if _, err := NewAliasManager("csimtest5", testPool); err != nil {
+		t.Fatalf("NewAliasManager with in-pool secondary: %v", err)
+	}
+	wantAddrs(t, link, "172.30.0.10/16", "172.30.1.10/16")
+}
+
+func TestAliasNotOwnedPrivileged(t *testing.T) {
+	requirePrivileged(t)
+	link := newDummy(t, "csimtest6", "172.30.0.10/16")
+	m, err := NewAliasManager("csimtest6", testPool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An address that is not ours shows up after startup.
+	foreign := netip.MustParsePrefix("172.30.1.10/24")
+	rawAdd(t, link, foreign.String())
+
+	if err := m.Remove(foreign); !errors.Is(err, ErrNotOwned) {
+		t.Errorf("Remove(foreign) error = %v, want ErrNotOwned", err)
+	}
+	if err := m.Add(foreign); !errors.Is(err, ErrNotOwned) {
+		t.Errorf("Add(foreign) error = %v, want ErrNotOwned", err)
+	}
+	wantAddrs(t, link, "172.30.0.10/16", foreign.String())
+
+	// Our own alias in the same state is fine.
+	ours := netip.MustParsePrefix("172.30.1.20/32")
+	if err := m.Add(ours); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Add(ours); err != nil {
+		t.Errorf("Add(ours) again: %v", err)
+	}
+	if err := m.Remove(ours); err != nil {
+		t.Errorf("Remove(ours): %v", err)
+	}
+	wantAddrs(t, link, "172.30.0.10/16", foreign.String())
 }

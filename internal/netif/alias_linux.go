@@ -53,6 +53,10 @@ type AliasManager struct {
 // named ifname. The interface must exist and its name must be at most 12
 // characters long (the aliases are labeled "<ifname>:cs", and labels are
 // limited to 15 characters). pool follows the same rules as [NewPool].
+//
+// If one of the interface's own addresses (see [AliasManager.Cleanup]) lies
+// inside pool, NewAliasManager returns an error wrapping [ErrPoolOverlap]:
+// the pool must not hand out, and camsim must never remove, that address.
 func NewAliasManager(ifname string, pool netip.Prefix) (*AliasManager, error) {
 	p, err := NewPool(pool)
 	if err != nil {
@@ -64,15 +68,31 @@ func NewAliasManager(ifname string, pool netip.Prefix) (*AliasManager, error) {
 			"which exceeds the kernel's %d-character limit; use an interface name of at most %d characters",
 			ifname, label, maxLabelLen, maxLabelLen-len(labelSuffix))
 	}
-	if _, err := netlink.LinkByName(ifname); err != nil {
+	link, err := netlink.LinkByName(ifname)
+	if err != nil {
 		return nil, fmt.Errorf("netif: interface %q: %w", ifname, err)
 	}
-	return &AliasManager{ifname: ifname, pool: p, label: label}, nil
+	m := &AliasManager{ifname: ifname, pool: p, label: label}
+	addrs, err := addrList(link)
+	if err != nil {
+		return nil, fmt.Errorf("netif: list addresses of %s: %w", ifname, err)
+	}
+	for _, a := range addrs {
+		if own := toPrefix(a); m.isProtected(a) && pool.Contains(own.Addr()) {
+			return nil, fmt.Errorf("%w: %s has its own address %v inside the camera IP pool %v; "+
+				"choose a pool outside the interface's own addresses (e.g. a range Docker does not assign)",
+				ErrPoolOverlap, ifname, own, pool)
+		}
+	}
+	return m, nil
 }
 
 // Add adds addr (e.g. 172.30.1.5/32) to the interface. addr.Addr() must be
 // a usable address of the pool, otherwise an error wrapping [ErrOutOfPool]
-// is returned. Adding an alias that already exists is not an error.
+// is returned. Adding an alias that already exists is not an error, unless
+// the existing address is not managed by camsim (see
+// [AliasManager.Cleanup]), in which case an error wrapping [ErrNotOwned]
+// is returned.
 func (m *AliasManager) Add(addr netip.Prefix) error {
 	if err := m.checkAlias(addr); err != nil {
 		return err
@@ -80,6 +100,16 @@ func (m *AliasManager) Add(addr netip.Prefix) error {
 	link, err := m.link()
 	if err != nil {
 		return err
+	}
+	addrs, err := addrList(link)
+	if err != nil {
+		return fmt.Errorf("netif: list addresses of %s: %w", m.ifname, err)
+	}
+	if i := indexOf(addrs, addr); i >= 0 {
+		if m.isProtected(addrs[i]) {
+			return fmt.Errorf("%w: %v already exists on %s", ErrNotOwned, addr, m.ifname)
+		}
+		return nil
 	}
 	a := &netlink.Addr{IPNet: prefixToIPNet(addr), Label: m.label}
 	if err := netlink.AddrAdd(link, a); err != nil && !errors.Is(err, unix.EEXIST) {
@@ -91,6 +121,9 @@ func (m *AliasManager) Add(addr netip.Prefix) error {
 // Remove removes addr from the interface. addr.Addr() must be a usable
 // address of the pool, otherwise an error wrapping [ErrOutOfPool] is
 // returned. Removing an alias that does not exist is not an error.
+//
+// An address that is not managed by camsim (see [AliasManager.Cleanup]) is
+// never removed: Remove returns an error wrapping [ErrNotOwned] instead.
 //
 // If addr is a primary address that has secondaries (see [AliasManager]),
 // the kernel would delete them too, so Remove refuses and returns an error
@@ -107,9 +140,12 @@ func (m *AliasManager) Remove(addr netip.Prefix) error {
 	if err != nil {
 		return fmt.Errorf("netif: list addresses of %s: %w", m.ifname, err)
 	}
-	i := slices.IndexFunc(addrs, func(a netlink.Addr) bool { return toPrefix(a) == addr })
+	i := indexOf(addrs, addr)
 	if i < 0 {
 		return nil
+	}
+	if m.isProtected(addrs[i]) {
+		return fmt.Errorf("%w: refusing to remove %v from %s", ErrNotOwned, addr, m.ifname)
 	}
 	if s := secondariesOf(addrs, addrs[i]); len(s) > 0 {
 		return fmt.Errorf("%w: removing %v from %s would also remove %v", ErrHasSecondaries, addr, m.ifname, s)
@@ -227,6 +263,12 @@ func addrList(link netlink.Link) ([]netlink.Addr, error) {
 		}
 	}
 	return nil, err
+}
+
+// indexOf returns the index of the address equal to p (same IP and prefix
+// length) in addrs, or -1.
+func indexOf(addrs []netlink.Addr, p netip.Prefix) int {
+	return slices.IndexFunc(addrs, func(a netlink.Addr) bool { return toPrefix(a) == p })
 }
 
 func isSecondary(a netlink.Addr) bool { return a.Flags&unix.IFA_F_SECONDARY != 0 }
