@@ -50,7 +50,9 @@ cameras:
 // an API server for it.
 func newTestServer(t *testing.T, advertise string) (*Server, *camera.Manager, *config.Config) {
 	t.Helper()
-	ps, err := camera.NewPathStrategy(camera.PathOptions{Address: "127.0.0.1:0", AdvertiseHost: advertise, Logger: quiet()})
+	ps, err := camera.NewPathStrategy(camera.PathOptions{
+		Address: "127.0.0.1:0", HTTPAddress: "127.0.0.1:0", AdvertiseHost: advertise, Logger: quiet(),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,12 +62,18 @@ func newTestServer(t *testing.T, advertise string) (*Server, *camera.Manager, *c
 // newTestServerWith is newTestServer with the given endpoint strategy.
 func newTestServerWith(t *testing.T, advertise string, strategy camera.Strategy) (*Server, *camera.Manager, *config.Config) {
 	t.Helper()
+	return newTestServerFrom(t, strings.ReplaceAll(baseConfig, "ADVERTISE", `"`+advertise+`"`), strategy)
+}
+
+// newTestServerFrom is newTestServer with the given configuration (FIXTURE
+// is replaced by the test stream) and endpoint strategy.
+func newTestServerFrom(t *testing.T, body string, strategy camera.Strategy) (*Server, *camera.Manager, *config.Config) {
+	t.Helper()
 	fixture, err := filepath.Abs("../media/testdata/160x120_15fps_gop15.h264")
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := strings.ReplaceAll(baseConfig, "FIXTURE", fixture)
-	body = strings.ReplaceAll(body, "ADVERTISE", `"`+advertise+`"`)
+	body = strings.ReplaceAll(body, "FIXTURE", fixture)
 	cfg, err := config.Parse([]byte(body))
 	if err != nil {
 		t.Fatal(err)
@@ -175,6 +183,10 @@ func TestStatus(t *testing.T) {
 		!strings.HasSuffix(c.RTSPURL, "/gate-01/stream1") || c.State != "running" || c.Source != "default" {
 		t.Errorf("camera = %+v", c)
 	}
+	if !strings.HasPrefix(c.ONVIFURL, "http://cams.example:") || !strings.HasSuffix(c.ONVIFURL, "/onvif/gate-01/device_service") ||
+		!strings.HasPrefix(c.SnapshotURL, "http://cams.example:") || !strings.HasSuffix(c.SnapshotURL, "/gate-01/snapshot.jpg") {
+		t.Errorf("camera ONVIF / snapshot = %q / %q", c.ONVIFURL, c.SnapshotURL)
+	}
 }
 
 func TestListAdvertisedHost(t *testing.T) {
@@ -183,7 +195,8 @@ func TestListAdvertisedHost(t *testing.T) {
 	if len(l.Cameras) != 3 {
 		t.Fatalf("cameras = %v", l.Cameras)
 	}
-	if c := l.Cameras[2]; c.Address != "10.1.2.3" || !strings.HasPrefix(c.RTSPURL, "rtsp://10.1.2.3:") {
+	if c := l.Cameras[2]; c.Address != "10.1.2.3" || !strings.HasPrefix(c.RTSPURL, "rtsp://10.1.2.3:") ||
+		!strings.HasPrefix(c.ONVIFURL, "http://10.1.2.3:") || !strings.HasPrefix(c.SnapshotURL, "http://10.1.2.3:") {
 		t.Errorf("camera = %+v", c)
 	}
 }
@@ -366,6 +379,81 @@ func TestAddRollsBack(t *testing.T) {
 	r := do(t, srv, "GET", "/api/v1/config", "")
 	if strings.Contains(string(r.body), "gate-03") || strings.Contains(string(r.body), "gate-04") {
 		t.Errorf("rolled back cameras are exported:\n%s", r.body)
+	}
+}
+
+// ipLikeStrategy attaches cameras like ip mode: the fixed IP of a camera,
+// or the next address of 172.30.1.0/24 from .1 on, on the default ports.
+type ipLikeStrategy struct {
+	mu   sync.Mutex
+	next int
+}
+
+func (s *ipLikeStrategy) Attach(cam *camera.Camera) (camera.Attachment, error) {
+	ip := cam.Config().IP.String()
+	if !cam.Config().IP.IsValid() {
+		s.mu.Lock()
+		s.next++
+		ip = fmt.Sprintf("172.30.1.%d", s.next)
+		s.mu.Unlock()
+	}
+	ep := camera.Endpoint{Host: ip, RTSPPort: 554, RTSPPath: "/stream1", HTTPPort: 80, ONVIFPath: "/onvif"}
+	if cam.Snapshot() != nil {
+		ep.SnapshotPath = "/snapshot.jpg"
+	}
+	return staticAttachment(ep), nil
+}
+
+func (s *ipLikeStrategy) Close() {}
+
+type staticAttachment camera.Endpoint
+
+func (a staticAttachment) Endpoint() camera.Endpoint { return camera.Endpoint(a) }
+func (a staticAttachment) Sessions() int             { return 0 }
+func (a staticAttachment) Detach()                   {}
+
+func TestIPMode(t *testing.T) {
+	body := strings.Replace(baseConfig, "  mode: path\n  path: {listen_host: 127.0.0.1, advertise_host: ADVERTISE}\n",
+		"  mode: ip\n  ip: {interface: eth0, pool: 172.30.1.0/24, prefix_len: 16}\n", 1)
+	srv, _, _ := newTestServerFrom(t, body, &ipLikeStrategy{})
+
+	st := decode[Status](t, do(t, srv, "GET", "/api/v1/status", ""), http.StatusOK)
+	want := map[string]string{"gate-01": "172.30.1.1", "gate-02": "172.30.1.2", "back-door": "172.30.1.50"}
+	for _, c := range st.Cameras {
+		ip := want[c.Name]
+		if c.Address != ip || c.RTSPURL != "rtsp://"+ip+"/stream1" ||
+			c.ONVIFURL != "http://"+ip+"/onvif/device_service" || c.SnapshotURL != "http://"+ip+"/snapshot.jpg" {
+			t.Errorf("camera = %+v, want address %s", c, ip)
+		}
+	}
+	// The detail shows the address in use, allocated from the pool or fixed.
+	for name, ip := range want {
+		d := decode[CameraDetail](t, do(t, srv, "GET", "/api/v1/cameras/"+name, ""), http.StatusOK)
+		if d.IP != ip || d.Address != ip {
+			t.Errorf("%s: ip %q, address %q, want %s", name, d.IP, d.Address, ip)
+		}
+	}
+	// A pool address is not exported as a fixed one.
+	r := do(t, srv, "GET", "/api/v1/config", "")
+	if strings.Contains(string(r.body), "172.30.1.1\n") || !strings.Contains(string(r.body), "172.30.1.50") {
+		t.Errorf("exported:\n%s", r.body)
+	}
+}
+
+func TestHTTPURL(t *testing.T) {
+	for _, tt := range []struct {
+		host string
+		port int
+		want string
+	}{
+		{"10.0.0.1", 80, "http://10.0.0.1/x"},
+		{"10.0.0.1", 8080, "http://10.0.0.1:8080/x"},
+		{"::1", 80, "http://[::1]/x"},
+		{"::1", 8080, "http://[::1]:8080/x"},
+	} {
+		if got := httpURL(tt.host, tt.port, "/x"); got != tt.want {
+			t.Errorf("httpURL(%q, %d) = %q, want %q", tt.host, tt.port, got, tt.want)
+		}
 	}
 }
 

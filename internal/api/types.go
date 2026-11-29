@@ -38,6 +38,11 @@ type Camera struct {
 	Address string `json:"address"`
 	// RTSPURL is the stream URL (without credentials).
 	RTSPURL string `json:"rtsp_url"`
+	// ONVIFURL is the ONVIF device service URL, empty when the camera has
+	// no ONVIF services.
+	ONVIFURL string `json:"onvif_url,omitempty"`
+	// SnapshotURL is the JPEG snapshot URL, empty when the camera has none.
+	SnapshotURL string `json:"snapshot_url,omitempty"`
 	// Clients is the number of RTSP sessions.
 	Clients int `json:"clients"`
 }
@@ -46,7 +51,9 @@ type Camera struct {
 // plus the effective (merged) settings.
 type CameraDetail struct {
 	Camera
-	// IP is the fixed IP from the configuration, if any.
+	// IP is the camera's address in ip mode (fixed or allocated from the
+	// pool). In other modes it is the fixed IP of the configuration, if any,
+	// which is not used there.
 	IP     string `json:"ip,omitempty"`
 	Auth   Auth   `json:"auth"`
 	Device Device `json:"device"`

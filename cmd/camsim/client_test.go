@@ -40,13 +40,13 @@ func startDaemonWith(t *testing.T, write func(cfg string) string, source, camera
 api: {listen: 127.0.0.1:%d}
 network:
   mode: path
-  path: {listen_host: 127.0.0.1, rtsp_port: %d}
+  path: {listen_host: 127.0.0.1, rtsp_port: %d, onvif_port: %d}
 rtsp: {transports: [tcp]}
 sources: {default: {file: %s, fps: 15}}
 defaults:
   source: default
   auth: {user: admin, password: admin}
-%s`, apiPort, rtspPort, source, cameras))
+%s`, apiPort, rtspPort, freeTCPPort(t), source, cameras))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan struct{})
@@ -173,13 +173,13 @@ func TestCLIAddStatusRemove(t *testing.T) {
 
 	// Table output.
 	out = mustRun(t, "status", "--api", apiURL)
-	for _, want := range []string{"mode=path", "cameras: 8 (running 8)", "NAME", "RTSP", "gate-05", "cam-02"} {
+	for _, want := range []string{"mode=path", "cameras: 8 (running 8)", "NAME", "RTSP", "ONVIF", "gate-05", "cam-02", "/onvif/gate-05/device_service"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status output lacks %q:\n%s", want, out)
 		}
 	}
 	out = mustRun(t, "status", "cam-02", "--api", apiURL)
-	for _, want := range []string{"name:", "cam-02", "auth:", "none", "X1", "/cam-02/stream1"} {
+	for _, want := range []string{"name:", "cam-02", "auth:", "none", "X1", "/cam-02/stream1", "/onvif/cam-02/device_service", "/cam-02/snapshot.jpg"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status cam-02 output lacks %q:\n%s", want, out)
 		}

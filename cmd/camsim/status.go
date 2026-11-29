@@ -86,9 +86,9 @@ func printStatus(w io.Writer, st *api.Status) error {
 	fmt.Fprintf(w, "camsim %s  mode=%s  uptime=%s  api=%s\n", st.Version, st.Mode, formatUptime(uptime), st.API)
 	fmt.Fprintf(w, "cameras: %d (running %d)  sessions: %d\n\n", st.Summary.Cameras, st.Summary.Running, st.Summary.Sessions)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tADDRESS\tRTSP\tSTATE\tCLIENTS")
+	fmt.Fprintln(tw, "NAME\tADDRESS\tRTSP\tONVIF\tSTATE\tCLIENTS")
 	for _, c := range st.Cameras {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\n", c.Name, c.Address, c.RTSPURL, c.State, c.Clients)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\n", c.Name, c.Address, c.RTSPURL, orDash(c.ONVIFURL), c.State, c.Clients)
 	}
 	return tw.Flush()
 }
@@ -104,6 +104,8 @@ func printCameraDetail(w io.Writer, d *api.CameraDetail) error {
 		row("ip", d.IP)
 	}
 	row("rtsp", d.RTSPURL)
+	row("onvif", orDash(d.ONVIFURL))
+	row("snapshot", orDash(d.SnapshotURL))
 	row("clients", strconv.Itoa(d.Clients))
 	if d.Auth.Enabled {
 		row("auth", d.Auth.User+" / "+d.Auth.Password)
@@ -116,6 +118,13 @@ func printCameraDetail(w io.Writer, d *api.CameraDetail) error {
 	row("serial", d.Device.Serial)
 	row("hardware id", d.Device.HardwareID)
 	return tw.Flush()
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }
 
 // formatUptime formats d like "2h13m", "4m05s" or "12s".

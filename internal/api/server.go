@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -206,8 +207,11 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 			HardwareID:   cfg.Device.HardwareID,
 		},
 	}
-	if cfg.IP.IsValid() {
-		d.IP = cfg.IP.String()
+	switch {
+	case s.cfg.Network.Mode == config.ModeIP:
+		d.IP = cam.Endpoint().Host // fixed or allocated from the pool
+	case cfg.IP.IsValid():
+		d.IP = cfg.IP.String() // configured, but only used in ip mode
 	}
 	writeJSON(w, http.StatusOK, d)
 }
@@ -450,14 +454,33 @@ func cameraInfo(c *camera.Camera, host string) Camera {
 	if addr == "" {
 		addr = host
 	}
-	return Camera{
+	ep := info.Endpoint
+	out := Camera{
 		Name:    info.Name,
 		State:   string(info.State),
 		Source:  info.Source,
 		Address: addr,
-		RTSPURL: info.Endpoint.RTSPURL(host),
+		RTSPURL: ep.RTSPURL(host),
 		Clients: info.Sessions,
 	}
+	if ep.HTTPPort != 0 {
+		out.ONVIFURL = httpURL(addr, ep.HTTPPort, ep.ONVIFPath+"/device_service")
+		if ep.SnapshotPath != "" {
+			out.SnapshotURL = httpURL(addr, ep.HTTPPort, ep.SnapshotPath)
+		}
+	}
+	return out
+}
+
+// httpURL returns the http URL of path on host:port, leaving out port 80.
+func httpURL(host string, port int, path string) string {
+	if port == 80 {
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		return "http://" + host + path
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + path
 }
 
 // requestHost returns the host part of the request's Host header, used for
