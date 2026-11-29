@@ -82,6 +82,28 @@ func TestIsNC(t *testing.T) {
 	}
 }
 
+// TestReplayAtToleranceBoundary: with a frozen clock at exactly
+// Created+tolerance the token still passes the Created check, so its nonce
+// must still be remembered.
+func TestReplayAtToleranceBoundary(t *testing.T) {
+	const tol = 5 * time.Minute
+	a := newAuthenticator(tol, "r")
+	cred := Credentials{Username: "u", Password: "p"}
+	created := time.Unix(2_000_000, 0)
+	tok := &usernameToken{Username: "u", Created: created.UTC().Format(time.RFC3339)}
+	tok.Password.Type = wssPwText
+	tok.Password.Value = "p"
+	tok.Nonce.Value = "Ym91bmRhcnk="
+
+	boundary := created.Add(tol)
+	if !a.checkWSSE(tok, cred, boundary) {
+		t.Fatal("first use at the boundary rejected")
+	}
+	if a.checkWSSE(tok, cred, boundary) {
+		t.Error("replay at the boundary accepted")
+	}
+}
+
 func TestParseDigestParams(t *testing.T) {
 	got := parseDigestParams(`username="ad\"min", realm="camsim", nc=00000001, qop=auth, uri="/a,b"`)
 	want := map[string]string{"username": `ad"min`, "realm": "camsim", "nc": "00000001", "qop": "auth", "uri": "/a,b"}

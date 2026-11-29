@@ -348,11 +348,12 @@ func newNonceCache(maxEntries int) *nonceCache {
 }
 
 // add records key until expires. It returns false if key is already
-// recorded and not expired at now.
+// recorded and not expired at now. An entry is still live at exactly its
+// expiry, matching the inclusive bound of the Created check.
 func (c *nonceCache) add(key string, expires, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for c.heap.Len() > 0 && (!now.Before(c.heap[0].expires) || c.heap.Len() >= c.max) {
+	for c.heap.Len() > 0 && (now.After(c.heap[0].expires) || c.heap.Len() >= c.max) {
 		e := heap.Pop(&c.heap).(nonceEntry)
 		delete(c.seen, e.key)
 	}
