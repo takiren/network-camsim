@@ -419,6 +419,9 @@ networks:
           gateway: 172.30.0.1
 ```
 
+- イメージを公開するまでは、`deploy/compose.yaml` は `build:` でローカルにビルドし、`image: network-camsim:dev` とタグを付ける。公開後に上記の `ghcr.io/takiren/network-camsim` に切り替える
+- 実際の `deploy/compose.yaml` では、ハードニングとして `cap_drop: [ALL]` + `cap_add: [NET_ADMIN, NET_BIND_SERVICE]`、`no-new-privileges`、`read_only` も付ける
+
 テスト対象のアプリを別の compose プロジェクトから参加させる例:
 
 ```yaml
