@@ -283,7 +283,7 @@ func TestFaults(t *testing.T) {
 		{"StreamUriUnknownProfile", msvc, `<trt:GetStreamUri><trt:ProfileToken>x</trt:ProfileToken></trt:GetStreamUri>`, 400, "s:Sender ter:InvalidArgVal ter:NoProfile"},
 		{"Multicast", msvc, `<trt:GetStreamUri><trt:StreamSetup><tt:Stream>RTP-Multicast</tt:Stream></trt:StreamSetup><trt:ProfileToken>main</trt:ProfileToken></trt:GetStreamUri>`, 400, "s:Sender ter:InvalidArgVal ter:InvalidStreamSetup"},
 		{"UnknownConfig", msvc, `<trt:GetVideoEncoderConfiguration><trt:ConfigurationToken>x</trt:ConfigurationToken></trt:GetVideoEncoderConfiguration>`, 400, "s:Sender ter:InvalidArgVal ter:NoConfig"},
-		{"UnsupportedCategory", dsvc, `<tds:GetCapabilities><tds:Category>PTZ</tds:Category></tds:GetCapabilities>`, 400, "s:Sender ter:InvalidArgVal ter:NoSuchService"},
+		{"UnsupportedCategory", dsvc, `<tds:GetCapabilities><tds:Category>PTZ</tds:Category></tds:GetCapabilities>`, 500, "s:Receiver ter:ActionNotSupported ter:NoSuchService"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

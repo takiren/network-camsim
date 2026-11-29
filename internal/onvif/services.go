@@ -136,7 +136,11 @@ func getCapabilities(h *Handler, c *call) (*view, error) {
 		case "Media":
 			v.CapMedia = true
 		default:
-			return nil, errInvalidArgVal("NoSuchService", "The requested WSDL service category is not supported by the device")
+			return nil, &Fault{
+				Code:     CodeReceiver,
+				Subcodes: []string{"ActionNotSupported", "NoSuchService"},
+				Reason:   "The requested WSDL service category is not supported by the device",
+			}
 		}
 	}
 	return v, nil
