@@ -1,0 +1,44 @@
+# Example camsim configuration (path mode). See docs/design.md, chapter 10.
+#
+# Generate the sample video first (requires ffmpeg with libx264):
+#
+#   media/gen.sh            # writes media/sample_1080p15.h264 and .jpg
+#
+# then run:
+#
+#   go run ./cmd/camsim serve -c deploy/camsim.example.yaml
+#
+# Cameras are served at rtsp://<host>:8554/<name>/stream1.
+version: 1
+
+network:
+  mode: path               # only "path" is implemented so far ("ip" comes in M3)
+  path:
+    listen_host: 0.0.0.0
+    advertise_host: ""     # empty: derive the host from the request
+    rtsp_port: 8554
+
+rtsp:
+  udp_rtp_port: 8000       # server RTP port for UDP; RTCP uses 8001
+  transports: [tcp, udp]
+
+sources:
+  default:
+    # Relative paths are resolved against this file's directory.
+    file: ../media/sample_1080p15.h264
+    fps: 15
+
+defaults:
+  source: default
+  auth:                    # RTSP Digest authentication
+    user: admin
+    password: admin
+
+cameras:
+  - name: entrance         # rtsp://admin:admin@<host>:8554/entrance/stream1
+  - name: gate
+    count: 3               # gate-01 .. gate-03
+    auth:
+      password: gatepass   # user is inherited from defaults
+  - name: back-door
+    auth: none             # rtsp://<host>:8554/back-door/stream1
