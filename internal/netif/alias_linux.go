@@ -61,9 +61,12 @@ type AliasManager struct {
 // characters long (the aliases are labeled "<ifname>:cs", and labels are
 // limited to 15 characters). pool follows the same rules as [NewPool].
 //
-// If one of the interface's own addresses (see [AliasManager.Cleanup]) lies
-// inside pool, NewAliasManager returns an error wrapping [ErrPoolOverlap]:
-// the pool must not hand out, and camsim must never remove, that address.
+// Ownership is decided by the label alone: an address is managed by camsim
+// if and only if it carries the "<ifname>:cs" label. If an address without
+// that label (the interface's own address, a VIP added by another program,
+// ...) lies inside pool, NewAliasManager returns an error wrapping
+// [ErrPoolOverlap]: the pool must not hand out, and camsim must never
+// remove, such an address.
 func NewAliasManager(ifname string, pool netip.Prefix) (*AliasManager, error) {
 	p, err := NewPool(pool)
 	if err != nil {
@@ -85,10 +88,11 @@ func NewAliasManager(ifname string, pool netip.Prefix) (*AliasManager, error) {
 		return nil, fmt.Errorf("netif: list addresses of %s: %w", ifname, err)
 	}
 	for _, a := range addrs {
-		if own := toPrefix(a); m.isProtected(a) && pool.Contains(own.Addr()) {
-			return nil, fmt.Errorf("%w: %s has its own address %v inside the camera IP pool %v; "+
-				"choose a pool outside the interface's own addresses (e.g. a range Docker does not assign)",
-				ErrPoolOverlap, ifname, own, pool)
+		if other := toPrefix(a); !m.isOwned(a) && pool.Contains(other.Addr()) {
+			return nil, fmt.Errorf("%w: %s has address %v (label %q) inside the camera IP pool %v; "+
+				"it is the interface's own address or was added by another program, and camsim never touches it. "+
+				"Choose a pool that contains no existing address of the interface (e.g. a range Docker does not assign)",
+				ErrPoolOverlap, ifname, other, a.Label, pool)
 		}
 	}
 	return m, nil
@@ -97,8 +101,8 @@ func NewAliasManager(ifname string, pool netip.Prefix) (*AliasManager, error) {
 // Add adds addr (e.g. 172.30.1.5/32) to the interface. addr.Addr() must be
 // a usable address of the pool, otherwise an error wrapping [ErrOutOfPool]
 // is returned. Adding an alias that already exists is not an error, unless
-// the existing address is not managed by camsim (see
-// [AliasManager.Cleanup]), in which case an error wrapping [ErrNotOwned]
+// the existing address is not managed by camsim (see [NewAliasManager]),
+// in which case an error wrapping [ErrNotOwned]
 // is returned. If the same IP address is already on the interface with a
 // different prefix length, an error wrapping [ErrPrefixMismatch] is
 // returned.
@@ -117,7 +121,7 @@ func (m *AliasManager) Add(addr netip.Prefix) error {
 		return fmt.Errorf("netif: list addresses of %s: %w", m.ifname, err)
 	}
 	if i := indexOf(addrs, addr); i >= 0 {
-		if m.isProtected(addrs[i]) {
+		if !m.isOwned(addrs[i]) {
 			return fmt.Errorf("%w: %v already exists on %s", ErrNotOwned, addr, m.ifname)
 		}
 		return nil
@@ -138,7 +142,7 @@ func (m *AliasManager) Add(addr netip.Prefix) error {
 // not an error; if the IP address is there with a different prefix length,
 // nothing is removed and an error wrapping [ErrPrefixMismatch] is returned.
 //
-// An address that is not managed by camsim (see [AliasManager.Cleanup]) is
+// An address that is not managed by camsim (see [NewAliasManager]) is
 // never removed: Remove returns an error wrapping [ErrNotOwned] instead.
 //
 // If addr is a primary address that has secondaries (see [AliasManager]),
@@ -165,7 +169,7 @@ func (m *AliasManager) Remove(addr netip.Prefix) error {
 		}
 		return nil
 	}
-	if m.isProtected(addrs[i]) {
+	if !m.isOwned(addrs[i]) {
 		return fmt.Errorf("%w: refusing to remove %v from %s", ErrNotOwned, addr, m.ifname)
 	}
 	if s := secondariesOf(addrs, addrs[i]); len(s) > 0 {
@@ -201,12 +205,10 @@ func (m *AliasManager) List() ([]netip.Prefix, error) {
 // a previous run that did not shut down cleanly. It returns the aliases it
 // removed. It is meant to be called once at startup, before any Add.
 //
-// Cleanup never touches addresses outside the pool. Inside the pool it also
-// leaves alone:
-//   - addresses that look like the interface's own address: a primary
-//     (non-secondary) address that does not carry this package's label;
-//   - a primary address whose removal would also remove secondaries outside
-//     the pool.
+// Cleanup only removes addresses that are inside the pool and carry
+// camsim's label (see [NewAliasManager]); everything else is left alone.
+// It also leaves alone a primary address whose removal would make the
+// kernel also remove secondaries that camsim does not manage.
 //
 // Secondaries are removed before primaries so that removing a primary never
 // cascades to an in-pool alias that was still to be processed.
@@ -228,7 +230,7 @@ func (m *AliasManager) Cleanup() ([]netip.Prefix, error) {
 				continue
 			}
 			if len(secondariesOf(addrs, a)) > 0 {
-				// Only out-of-pool secondaries can remain at this point.
+				// Only secondaries camsim does not manage can remain here.
 				continue
 			}
 			p := toPrefix(a)
@@ -252,14 +254,12 @@ func (m *AliasManager) checkAlias(addr netip.Prefix) error {
 // isCandidate reports whether a is an in-pool alias that Cleanup may remove.
 func (m *AliasManager) isCandidate(a netlink.Addr) bool {
 	p := toPrefix(a)
-	return p.IsValid() && m.pool.Contains(p.Addr()) && !m.isProtected(a)
+	return p.IsValid() && m.pool.Contains(p.Addr()) && m.isOwned(a)
 }
 
-// isProtected reports whether a looks like the interface's own address: a
-// primary address without this package's label.
-func (m *AliasManager) isProtected(a netlink.Addr) bool {
-	return a.Label != m.label && !isSecondary(a)
-}
+// isOwned reports whether a was added by camsim, i.e. carries its label.
+// The kernel keeps the label when a secondary is promoted to primary.
+func (m *AliasManager) isOwned(a netlink.Addr) bool { return a.Label == m.label }
 
 func (m *AliasManager) link() (netlink.Link, error) {
 	link, err := netlink.LinkByName(m.ifname)

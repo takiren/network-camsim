@@ -140,7 +140,14 @@ func newDummy(t *testing.T, name string, addrs ...string) netlink.Link {
 
 func rawAdd(t *testing.T, link netlink.Link, s string) {
 	t.Helper()
-	a := &netlink.Addr{IPNet: prefixToIPNet(netip.MustParsePrefix(s))}
+	rawAddLabel(t, link, s, "")
+}
+
+// rawAddLabel adds s with the given label directly via netlink, bypassing
+// AliasManager (e.g. to simulate aliases left behind by a previous run).
+func rawAddLabel(t *testing.T, link netlink.Link, s, label string) {
+	t.Helper()
+	a := &netlink.Addr{IPNet: prefixToIPNet(netip.MustParsePrefix(s)), Label: label}
 	if err := netlink.AddrAdd(link, a); err != nil {
 		t.Fatalf("add %s: %v", s, err)
 	}
@@ -245,35 +252,43 @@ func TestAliasAddRemovePrivileged(t *testing.T) {
 
 func TestAliasCleanupPrivileged(t *testing.T) {
 	requirePrivileged(t)
+	const label = "csimtest1:cs"
 	link := newDummy(t, "csimtest1",
 		"172.30.0.10/16", // interface's own address (outside the pool)
 		"172.30.2.7/16",  // unrelated secondary outside the pool
-		"172.30.1.6/16",  // stale, unlabeled secondary inside the pool
 	)
 	m, err := NewAliasManager("csimtest1", testPool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Unlabeled primary inside the pool, appearing after startup: protected.
-	rawAdd(t, link, "172.30.1.9/28")
-	// Stale labeled aliases (as if left by a previous run).
+	// Unlabeled addresses inside the pool appearing after startup (e.g. a
+	// VIP added by another program) are not ours, primary or secondary.
+	rawAdd(t, link, "172.30.1.6/16") // secondary of 172.30.0.10/16
+	rawAdd(t, link, "172.30.1.9/28") // primary
+	// Stale labeled aliases, as if left behind by a previous run.
 	for _, s := range []string{"172.30.1.5/32", "172.30.1.20/24"} {
 		if err := m.Add(netip.MustParsePrefix(s)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rawAdd(t, link, "172.30.1.21/24") // unlabeled secondary of 172.30.1.20/24
+	rawAddLabel(t, link, "172.30.1.21/24", label) // secondary of 172.30.1.20/24
+	rawAddLabel(t, link, "172.30.1.7/16", label)  // secondary of 172.30.0.10/16
+	// A labeled primary with an unlabeled secondary: removing the primary
+	// would make the kernel remove the secondary too, so both stay.
+	rawAddLabel(t, link, "172.30.1.32/28", label)
+	rawAdd(t, link, "172.30.1.33/28")
 
 	removed, err := m.Cleanup()
 	if err != nil {
 		t.Fatalf("Cleanup: %v", err)
 	}
-	wantRemoved := []string{"172.30.1.20/24", "172.30.1.21/24", "172.30.1.5/32", "172.30.1.6/16"}
+	wantRemoved := []string{"172.30.1.20/24", "172.30.1.21/24", "172.30.1.5/32", "172.30.1.7/16"}
 	slices.Sort(wantRemoved)
 	if got := sortedStrings(removed); !slices.Equal(got, wantRemoved) {
 		t.Errorf("Cleanup removed %v, want %v", got, wantRemoved)
 	}
-	wantAddrs(t, link, "172.30.0.10/16", "172.30.2.7/16", "172.30.1.9/28")
+	wantAddrs(t, link, "172.30.0.10/16", "172.30.2.7/16", "172.30.1.6/16", "172.30.1.9/28",
+		"172.30.1.32/28", "172.30.1.33/28")
 
 	// Idempotent.
 	removed, err = m.Cleanup()
@@ -348,12 +363,25 @@ func TestAliasPoolOverlapPrivileged(t *testing.T) {
 	if !strings.Contains(err.Error(), "172.30.1.10/16") {
 		t.Errorf("error %q does not name the overlapping address", err)
 	}
-	// Secondaries inside the pool are stale aliases, not an overlap.
-	link := newDummy(t, "csimtest5", "172.30.0.10/16", "172.30.1.10/16")
-	if _, err := NewAliasManager("csimtest5", testPool); err != nil {
-		t.Fatalf("NewAliasManager with in-pool secondary: %v", err)
+
+	// Unlabeled secondaries inside the pool overlap too: e.g. a keepalived
+	// VIP next to the interface's own address.
+	link := newDummy(t, "csimtest5", "192.168.1.10/24", "192.168.1.50/24")
+	_, err = NewAliasManager("csimtest5", netip.MustParsePrefix("192.168.1.48/28"))
+	if !errors.Is(err, ErrPoolOverlap) {
+		t.Fatalf("NewAliasManager with in-pool VIP: error = %v, want ErrPoolOverlap", err)
 	}
-	wantAddrs(t, link, "172.30.0.10/16", "172.30.1.10/16")
+	if !strings.Contains(err.Error(), "192.168.1.50/24") {
+		t.Errorf("error %q does not name the overlapping address", err)
+	}
+	wantAddrs(t, link, "192.168.1.10/24", "192.168.1.50/24")
+
+	// Labeled aliases from a previous run are not an overlap.
+	link = newDummy(t, "csimtest8", "172.30.0.10/16")
+	rawAddLabel(t, link, "172.30.1.10/16", "csimtest8:cs")
+	if _, err := NewAliasManager("csimtest8", testPool); err != nil {
+		t.Fatalf("NewAliasManager with stale labeled alias: %v", err)
+	}
 }
 
 func TestAliasNotOwnedPrivileged(t *testing.T) {
@@ -363,17 +391,25 @@ func TestAliasNotOwnedPrivileged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// An address that is not ours shows up after startup.
+	// Addresses that are not ours show up after startup: an unlabeled
+	// primary and an unlabeled secondary (of 172.30.0.10/16).
 	foreign := netip.MustParsePrefix("172.30.1.10/24")
+	foreignSecondary := netip.MustParsePrefix("172.30.1.11/16")
 	rawAdd(t, link, foreign.String())
+	rawAdd(t, link, foreignSecondary.String())
 
-	if err := m.Remove(foreign); !errors.Is(err, ErrNotOwned) {
-		t.Errorf("Remove(foreign) error = %v, want ErrNotOwned", err)
+	for _, f := range []netip.Prefix{foreign, foreignSecondary} {
+		if err := m.Remove(f); !errors.Is(err, ErrNotOwned) {
+			t.Errorf("Remove(%v) error = %v, want ErrNotOwned", f, err)
+		}
+		if err := m.Add(f); !errors.Is(err, ErrNotOwned) {
+			t.Errorf("Add(%v) error = %v, want ErrNotOwned", f, err)
+		}
 	}
-	if err := m.Add(foreign); !errors.Is(err, ErrNotOwned) {
-		t.Errorf("Add(foreign) error = %v, want ErrNotOwned", err)
+	if got, err := m.List(); err != nil || len(got) != 0 {
+		t.Errorf("List() = %v, %v; want nothing", got, err)
 	}
-	wantAddrs(t, link, "172.30.0.10/16", foreign.String())
+	wantAddrs(t, link, "172.30.0.10/16", foreign.String(), foreignSecondary.String())
 
 	// Our own alias in the same state is fine.
 	ours := netip.MustParsePrefix("172.30.1.20/32")
@@ -386,7 +422,7 @@ func TestAliasNotOwnedPrivileged(t *testing.T) {
 	if err := m.Remove(ours); err != nil {
 		t.Errorf("Remove(ours): %v", err)
 	}
-	wantAddrs(t, link, "172.30.0.10/16", foreign.String())
+	wantAddrs(t, link, "172.30.0.10/16", foreign.String(), foreignSecondary.String())
 }
 
 func TestAliasConcurrentPrivileged(t *testing.T) {

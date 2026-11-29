@@ -21,12 +21,12 @@ var (
 	// remove other addresses (its secondaries). See [AliasManager.Remove].
 	ErrHasSecondaries = errors.New("netif: alias is a primary address with secondaries")
 	// ErrNotOwned means an address on the interface was not added by this
-	// package (it looks like the interface's own address), so it is left
-	// alone.
+	// package (it does not carry camsim's label), so it is left alone.
 	ErrNotOwned = errors.New("netif: address is not an alias managed by camsim")
-	// ErrPoolOverlap means the camera IP pool contains an address of the
-	// interface itself.
-	ErrPoolOverlap = errors.New("netif: camera IP pool overlaps the interface's own address")
+	// ErrPoolOverlap means the camera IP pool contains an address on the
+	// interface that is not managed by camsim (e.g. the interface's own
+	// address or a VIP added by another program).
+	ErrPoolOverlap = errors.New("netif: camera IP pool overlaps an address not managed by camsim")
 	// ErrPrefixMismatch means the IP address of an alias is on the
 	// interface, but with a different prefix length.
 	ErrPrefixMismatch = errors.New("netif: address exists with a different prefix length")
