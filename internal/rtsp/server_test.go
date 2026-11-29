@@ -278,6 +278,10 @@ func TestAuth(t *testing.T) {
 	if err := s.AddMount(Mount{Path: "/open/stream1", Source: src}); err != nil {
 		t.Fatal(err)
 	}
+	other := config.Auth{Enabled: true, User: "admin", Password: "other"}
+	if err := s.AddMount(Mount{Path: "/other/stream1", Source: src, Auth: other}); err != nil {
+		t.Fatal(err)
+	}
 
 	tests := []struct {
 		name     string
@@ -289,6 +293,8 @@ func TestAuth(t *testing.T) {
 		{"no credentials", "/locked/stream1", "", base.StatusUnauthorized},
 		{"wrong password", "/locked/stream1", "admin:wrong", base.StatusUnauthorized},
 		{"wrong user", "/locked/stream1", "root:secret", base.StatusUnauthorized},
+		{"credentials of another camera", "/other/stream1", "admin:secret", base.StatusUnauthorized},
+		{"other camera with its own credentials", "/other/stream1", "admin:other", 0},
 		{"auth none", "/open/stream1", "", 0},
 		{"auth none ignores credentials", "/open/stream1", "x:y", 0},
 	}
@@ -653,5 +659,95 @@ func TestWriteErrorLogIsRateLimited(t *testing.T) {
 	}
 	if !bytes.Contains(buf.Bytes(), []byte("suppressed=99")) {
 		t.Errorf("suppressed count missing:\n%s", buf.String())
+	}
+}
+
+func TestPauseAndResume(t *testing.T) {
+	src := newTestSource(t)
+	s := newTestServer(t, Config{UDPRTPAddress: "-"})
+	if err := s.AddMount(Mount{Path: "/cam/stream1", Source: src}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := play(t, streamURL(s, "/cam/stream1", ""), gortsplib.ProtocolTCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := p.next(t)
+	if _, err := p.c.Pause(); err != nil {
+		t.Fatalf("PAUSE: %v", err)
+	}
+	// Collect what was still in flight, then make sure nothing more comes.
+	time.Sleep(300 * time.Millisecond)
+	last := first
+	for len(p.packets) > 0 {
+		last = <-p.packets
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := len(p.packets); n != 0 {
+		t.Fatalf("%d packets received while paused", n)
+	}
+
+	if _, err := p.c.Play(nil); err != nil {
+		t.Fatalf("second PLAY: %v", err)
+	}
+	next := p.next(t)
+	if next.SSRC != first.SSRC {
+		t.Errorf("SSRC changed across PAUSE: %08x -> %08x", first.SSRC, next.SSRC)
+	}
+	// The sequence continues (the packetizer is kept; packets queued at
+	// PAUSE may have been discarded, hence a small gap is allowed).
+	if d := next.SequenceNumber - last.SequenceNumber; d == 0 || d > 1000 {
+		t.Errorf("sequence number jumped from %d to %d", last.SequenceNumber, next.SequenceNumber)
+	}
+	// Delivery restarts at an IDR.
+	var forma *format.H264
+	p.desc.FindFormat(&forma)
+	dec, err := forma.CreateDecoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkt := next
+	for {
+		au, err := dec.Decode(pkt)
+		if err == nil {
+			if !hasNALU(au, mch264.NALUTypeIDR) {
+				t.Error("first access unit after PLAY is not an IDR")
+			}
+			break
+		}
+		pkt = p.next(t)
+	}
+}
+
+func TestSetupWithoutPlay(t *testing.T) {
+	src := newTestSource(t)
+	s := newTestServer(t, Config{UDPRTPAddress: "-"})
+	if err := s.AddMount(Mount{Path: "/cam/stream1", Source: src}); err != nil {
+		t.Fatal(err)
+	}
+	u := streamURL(s, "/cam/stream1", "")
+	proto := gortsplib.ProtocolTCP
+	c := &gortsplib.Client{Scheme: u.Scheme, Host: u.Host, Protocol: &proto}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	desc, _, err := c.Describe(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetupAll(desc.BaseURL, desc.Medias); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.Sessions("/cam/stream1"); n != 1 {
+		t.Fatalf("Sessions = %d, want 1", n)
+	}
+
+	s.RemoveMount("/cam/stream1")
+	if n := s.Sessions("/cam/stream1"); n != 0 {
+		t.Errorf("Sessions = %d after removal", n)
+	}
+	if _, err := c.Play(nil); err == nil {
+		t.Error("PLAY succeeded after the mount was removed")
 	}
 }
