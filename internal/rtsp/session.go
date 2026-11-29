@@ -119,6 +119,10 @@ func (s *session) send(ctx context.Context, sub *media.Subscription, hook Sessio
 			}
 			au = a
 		}
+		// The RTCP sender report clock follows the source, so a hook that
+		// shifts au.PTS (e.g. a timestamp jump fault) makes only the RTP
+		// timestamps discontinuous, as on a real camera.
+		srcPTS := au.PTS
 		if hook != nil {
 			keep := hook.AccessUnit(ctx, &au)
 			if ctx.Err() != nil {
@@ -134,14 +138,14 @@ func (s *session) send(ctx context.Context, sub *media.Subscription, hook Sessio
 			continue
 		}
 		if !started {
-			started, firstPTS, startNTP = true, au.PTS, time.Now()
+			started, firstPTS, startNTP = true, srcPTS, time.Now()
 		}
 		// uint32 conversion wraps modulo 2^32 as RTP timestamps do.
 		ts := s.tsOffset + uint32(au.PTS)
 		for _, p := range pkts {
 			p.Timestamp = ts
 		}
-		ntp := startNTP.Add(ptsToDuration(au.PTS - firstPTS))
+		ntp := startNTP.Add(ptsToDuration(srcPTS - firstPTS))
 		if hook != nil {
 			pkts = hook.Packets(ctx, pkts)
 			if ctx.Err() != nil {

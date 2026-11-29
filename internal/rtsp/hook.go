@@ -40,8 +40,10 @@ type SessionInfo struct {
 // discarded.
 type SessionHook interface {
 	// AccessUnit is called for each access unit before packetization.
-	// Returning false drops it. The hook may change au.PTS or replace
-	// au.NALUs, but must not modify the shared NALU bytes in place.
+	// Returning false drops it. The hook may change au.PTS (which changes
+	// the RTP timestamp only; the NTP time of RTCP sender reports keeps
+	// following the source) or replace au.NALUs, but must not modify the
+	// shared NALU bytes in place.
 	AccessUnit(ctx context.Context, au *media.AccessUnit) bool
 	// Packets is called with the RTP packets of one access unit and returns
 	// the packets to send (possibly fewer, or after a delay; blocking only
