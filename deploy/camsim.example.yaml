@@ -12,7 +12,7 @@
 version: 1
 
 network:
-  mode: path               # only "path" is implemented so far ("ip" comes in M3)
+  mode: path               # for ip mode (docker compose), see deploy/camsim.yaml
   path:
     listen_host: 0.0.0.0
     advertise_host: ""     # empty: derive the host from the request
