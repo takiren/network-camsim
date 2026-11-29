@@ -50,23 +50,24 @@ type AliasManager struct {
 }
 
 // NewAliasManager returns a manager for aliases in pool on the interface
-// named ifname. The interface must exist. pool follows the same rules as
-// [NewPool].
+// named ifname. The interface must exist and its name must be at most 12
+// characters long (the aliases are labeled "<ifname>:cs", and labels are
+// limited to 15 characters). pool follows the same rules as [NewPool].
 func NewAliasManager(ifname string, pool netip.Prefix) (*AliasManager, error) {
 	p, err := NewPool(pool)
 	if err != nil {
 		return nil, err
 	}
+	label := ifname + labelSuffix
+	if len(label) > maxLabelLen {
+		return nil, fmt.Errorf("netif: interface name %q is too long: aliases are labeled %q, "+
+			"which exceeds the kernel's %d-character limit; use an interface name of at most %d characters",
+			ifname, label, maxLabelLen, maxLabelLen-len(labelSuffix))
+	}
 	if _, err := netlink.LinkByName(ifname); err != nil {
 		return nil, fmt.Errorf("netif: interface %q: %w", ifname, err)
 	}
-	m := &AliasManager{ifname: ifname, pool: p}
-	// Interface names longer than 12 characters leave no room for the
-	// suffix; aliases are then added without a label (see isProtected).
-	if l := ifname + labelSuffix; len(l) <= maxLabelLen {
-		m.label = l
-	}
-	return m, nil
+	return &AliasManager{ifname: ifname, pool: p, label: label}, nil
 }
 
 // Add adds addr (e.g. 172.30.1.5/32) to the interface. addr.Addr() must be
@@ -196,8 +197,7 @@ func (m *AliasManager) isCandidate(a netlink.Addr) bool {
 // isProtected reports whether a looks like the interface's own address: a
 // primary address without this package's label.
 func (m *AliasManager) isProtected(a netlink.Addr) bool {
-	ours := m.label != "" && a.Label == m.label
-	return !ours && !isSecondary(a)
+	return a.Label != m.label && !isSecondary(a)
 }
 
 func (m *AliasManager) link() (netlink.Link, error) {

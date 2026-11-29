@@ -82,6 +82,9 @@ func TestNewAliasManagerErrors(t *testing.T) {
 	if m.label != "lo:cs" {
 		t.Errorf("label = %q, want lo:cs", m.label)
 	}
+	if _, err := NewAliasManager("abcdefghijklm", testPool); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Errorf("13-character interface name: error = %v, want \"too long\"", err)
+	}
 	// Validation happens before any netlink call, so no privileges needed.
 	for _, s := range []string{"172.30.2.1/32", "172.30.1.0/24", "172.30.1.255/32", "172.30.0.10/16"} {
 		p := netip.MustParsePrefix(s)
