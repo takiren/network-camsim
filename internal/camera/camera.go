@@ -17,6 +17,18 @@
 // mode) serves every camera on one RTSP server at "/<name>/stream1".
 // [IPStrategy] (ip mode) gives every camera its own address (an IP alias)
 // and its own RTSP server at "<ip>:554/stream1".
+//
+// # ONVIF and snapshots
+//
+// Each camera also serves the ONVIF Device and Media services
+// (internal/onvif) and a JPEG snapshot over HTTP. The per-camera handler does
+// not depend on the mode: it serves the paths recorded in the [Endpoint]
+// (ONVIFPath, SnapshotPath) and builds advertised URLs from it, so a
+// Strategy only decides where it listens and which paths it uses. Path mode
+// shares one HTTP server and routes "/onvif/<name>/..." and
+// "/<name>/snapshot.jpg" to the camera; ip mode serves "/onvif/..." and
+// "/snapshot.jpg" on the camera's own address. Authentication uses the
+// camera's resolved credentials, like RTSP.
 package camera
 
 import (
@@ -44,8 +56,9 @@ const (
 
 // Camera is one virtual camera. Its methods are safe for concurrent use.
 type Camera struct {
-	cfg    config.ResolvedCamera
-	source *media.Source
+	cfg      config.ResolvedCamera
+	source   *media.Source
+	snapshot []byte
 
 	mu    sync.RWMutex
 	state State
@@ -60,6 +73,10 @@ func (c *Camera) Config() config.ResolvedCamera { return c.cfg }
 
 // Source returns the shared media source the camera plays.
 func (c *Camera) Source() *media.Source { return c.source }
+
+// Snapshot returns the JPEG snapshot of the camera, or nil when it has none.
+// The returned slice must not be modified.
+func (c *Camera) Snapshot() []byte { return c.snapshot }
 
 // State returns the current lifecycle state.
 func (c *Camera) State() State {

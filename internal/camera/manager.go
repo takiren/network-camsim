@@ -21,14 +21,20 @@ var (
 	ErrClosed        = errors.New("camera manager closed")
 )
 
-// SourceSpec is a loaded media source: a parsed stream and its frame rate.
+// SourceSpec is a loaded media source: a parsed stream, its frame rate and
+// its JPEG snapshot.
 type SourceSpec struct {
 	Stream *media.Stream
 	FPS    int
+	// Snapshot is the JPEG served as the snapshot of the cameras on the
+	// source, or nil when the snapshot file does not exist.
+	Snapshot []byte
 }
 
 // LoadSources parses every source of the configuration. Frame rates must be
-// whole numbers (the media clock ticks at an integral rate).
+// whole numbers (the media clock ticks at an integral rate). A missing
+// snapshot file is not an error (the cameras then have no snapshot), but an
+// unreadable or non-JPEG one is.
 func LoadSources(sources map[string]config.Source) (map[string]SourceSpec, error) {
 	names := make([]string, 0, len(sources))
 	for n := range sources {
@@ -48,7 +54,12 @@ func LoadSources(sources map[string]config.Source) (map[string]SourceSpec, error
 			errs = append(errs, fmt.Errorf("source %q: %w", n, err))
 			continue
 		}
-		out[n] = SourceSpec{Stream: st, FPS: int(s.FPS)}
+		snap, err := loadSnapshot(s.Snapshot)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("source %q: %w", n, err))
+			continue
+		}
+		out[n] = SourceSpec{Stream: st, FPS: int(s.FPS), Snapshot: snap}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
@@ -132,7 +143,7 @@ func (m *Manager) Add(cfg config.ResolvedCamera) (*Camera, error) {
 	if err != nil {
 		return nil, fmt.Errorf("camera %q: %w", cfg.Name, err)
 	}
-	cam := &Camera{cfg: cfg, source: src, state: StateStarting}
+	cam := &Camera{cfg: cfg, source: src, snapshot: m.specs[cfg.Source].Snapshot, state: StateStarting}
 	att, err := m.strategy.Attach(cam)
 	if err != nil {
 		m.releaseSource(cfg.Source)

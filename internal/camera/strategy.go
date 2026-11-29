@@ -43,6 +43,26 @@ type Endpoint struct {
 	RTSPPort int
 	// RTSPPath is the stream path, e.g. "/entrance/stream1".
 	RTSPPath string
+
+	// HTTPPort is the port of the ONVIF/HTTP server, 0 when the camera has
+	// no ONVIF services.
+	HTTPPort int
+	// ONVIFPath is the path prefix of the ONVIF services, e.g.
+	// "/onvif/entrance" (path mode) or "/onvif" (ip mode). The services are
+	// at ONVIFPath+"/device_service" and ONVIFPath+"/media_service".
+	ONVIFPath string
+	// SnapshotPath is the path of the JPEG snapshot, e.g.
+	// "/entrance/snapshot.jpg", or "" when the camera has none.
+	SnapshotPath string
+}
+
+// DeviceServiceURL returns the ONVIF device service URL (see HTTPURL for
+// requestHost), or "" when the camera has no ONVIF services.
+func (e Endpoint) DeviceServiceURL(requestHost string) string {
+	if e.HTTPPort == 0 {
+		return ""
+	}
+	return e.HTTPURL(requestHost, e.ONVIFPath+deviceServicePath)
 }
 
 // RTSPURL returns the RTSP URL of the camera. fallbackHost is used when
@@ -74,6 +94,11 @@ type PathOptions struct {
 	UDPRTPAddress string
 	// DisableTCP rejects the TCP transport.
 	DisableTCP bool
+	// HTTPAddress is the host:port of the shared ONVIF/HTTP server. Empty
+	// disables ONVIF and snapshots.
+	HTTPAddress string
+	// HTTP configures the ONVIF services.
+	HTTP HTTPOptions
 	// AdvertiseHost is the host put in endpoints. Empty leaves
 	// Endpoint.Host empty.
 	AdvertiseHost string
@@ -84,7 +109,8 @@ type PathOptions struct {
 // PathOptionsFromConfig derives the path-mode options from the
 // configuration: the RTSP server listens on network.path.listen_host:
 // network.path.rtsp_port, and UDP uses rtsp.udp_rtp_port (and +1) on the same
-// host when "udp" is among rtsp.transports. When "tcp" is not listed, TCP
+// host when "udp" is among rtsp.transports. ONVIF and snapshots are served on
+// network.path.listen_host:network.path.onvif_port. When "tcp" is not listed, TCP
 // SETUPs get 461; see rtsp.Config.DisableTCP for the limitation with clients
 // that offer TCP and UDP together.
 func PathOptionsFromConfig(cfg *config.Config) PathOptions {
@@ -93,6 +119,8 @@ func PathOptionsFromConfig(cfg *config.Config) PathOptions {
 		Address:       net.JoinHostPort(p.ListenHost, strconv.Itoa(p.RTSPPort)),
 		AdvertiseHost: p.AdvertiseHost,
 		DisableTCP:    true,
+		HTTPAddress:   net.JoinHostPort(p.ListenHost, strconv.Itoa(p.ONVIFPort)),
+		HTTP:          httpOptionsFromTolerance(cfg.ONVIF.AuthTimeTolerance),
 	}
 	for _, t := range cfg.RTSP.Transports {
 		switch t {
@@ -105,16 +133,23 @@ func PathOptionsFromConfig(cfg *config.Config) PathOptions {
 	return o
 }
 
-// PathStrategy implements path mode: one RTSP server shared by all cameras,
-// each mounted at "/<name>/stream1".
+// PathStrategy implements path mode: one RTSP server and one HTTP server
+// shared by all cameras. Each camera is mounted at "/<name>/stream1" on the
+// RTSP server, and serves ONVIF at "/onvif/<name>/device_service" and
+// "/onvif/<name>/media_service" and its snapshot at "/<name>/snapshot.jpg" on
+// the HTTP server.
 type PathStrategy struct {
 	srv       *rtsp.Server
 	host      string
 	port      int
 	streamDir string
+
+	http     *sharedHTTP // nil when HTTP is disabled
+	httpOpts HTTPOptions
 }
 
-// NewPathStrategy starts the shared RTSP server.
+// NewPathStrategy starts the shared RTSP server and, when o.HTTPAddress is
+// set, the shared HTTP server.
 func NewPathStrategy(o PathOptions) (*PathStrategy, error) {
 	srv, err := rtsp.NewServer(rtsp.Config{
 		Address:       o.Address,
@@ -129,11 +164,28 @@ func NewPathStrategy(o PathOptions) (*PathStrategy, error) {
 	if a, ok := srv.Addr().(*net.TCPAddr); ok {
 		port = a.Port
 	}
-	return &PathStrategy{srv: srv, host: o.AdvertiseHost, port: port, streamDir: "stream1"}, nil
+	p := &PathStrategy{srv: srv, host: o.AdvertiseHost, port: port, streamDir: "stream1", httpOpts: o.HTTP}
+	if o.HTTPAddress != "" {
+		p.http, err = startSharedHTTP(o.HTTPAddress, o.Logger)
+		if err != nil {
+			srv.Close()
+			return nil, err
+		}
+	}
+	return p, nil
 }
 
 // Addr returns the address of the shared RTSP listener.
 func (p *PathStrategy) Addr() net.Addr { return p.srv.Addr() }
+
+// HTTPAddr returns the address of the shared HTTP listener, or nil when HTTP
+// is disabled.
+func (p *PathStrategy) HTTPAddr() net.Addr {
+	if p.http == nil {
+		return nil
+	}
+	return p.http.addr()
+}
 
 // Attach implements Strategy.
 func (p *PathStrategy) Attach(cam *Camera) (Attachment, error) {
@@ -148,20 +200,44 @@ func (p *PathStrategy) Attach(cam *Camera) (Attachment, error) {
 	if err != nil {
 		return nil, fmt.Errorf("camera %q: %w", cam.Name(), err)
 	}
-	return &pathAttachment{
-		srv: p.srv,
-		ep:  Endpoint{Host: p.host, RTSPPort: p.port, RTSPPath: path},
-	}, nil
+	a := &pathAttachment{
+		srv:  p.srv,
+		name: cam.Name(),
+		ep:   Endpoint{Host: p.host, RTSPPort: p.port, RTSPPath: path},
+	}
+	if p.http != nil {
+		a.http = p.http
+		a.ep.HTTPPort = p.http.port()
+		a.ep.ONVIFPath = "/onvif/" + cam.Name()
+		if cam.Snapshot() != nil {
+			a.ep.SnapshotPath = "/" + cam.Name() + "/snapshot.jpg"
+		}
+		p.http.router.add(cam.Name(), newHTTPHandler(cam, a.ep, p.httpOpts))
+	}
+	return a, nil
 }
 
-// Close implements Strategy. It stops the shared RTSP server.
-func (p *PathStrategy) Close() { p.srv.Close() }
+// Close implements Strategy. It stops the shared servers.
+func (p *PathStrategy) Close() {
+	if p.http != nil {
+		p.http.close()
+	}
+	p.srv.Close()
+}
 
 type pathAttachment struct {
-	srv *rtsp.Server
-	ep  Endpoint
+	srv  *rtsp.Server
+	http *sharedHTTP // nil when HTTP is disabled
+	name string
+	ep   Endpoint
 }
 
 func (a *pathAttachment) Endpoint() Endpoint { return a.ep }
 func (a *pathAttachment) Sessions() int      { return a.srv.Sessions(a.ep.RTSPPath) }
-func (a *pathAttachment) Detach()            { a.srv.RemoveMount(a.ep.RTSPPath) }
+
+func (a *pathAttachment) Detach() {
+	if a.http != nil {
+		a.http.router.remove(a.name)
+	}
+	a.srv.RemoveMount(a.ep.RTSPPath)
+}
