@@ -141,9 +141,11 @@ trt='xmlns="http://www.onvif.org/ver10/media/wsdl"'
 got=$(soap http://172.30.1.1/onvif/device_service "<GetDeviceInformation $tds/>" admin:admin | element tds:Manufacturer)
 [ "$got" = CamSim ] || fail "GetDeviceInformation: manufacturer \"$got\""
 echo "ok   GetDeviceInformation (Digest): manufacturer $got"
-got=$(soap http://172.30.1.1/onvif/device_service "<GetDeviceInformation $tds/>" admin:wrong | element tds:Manufacturer)
-[ -z "$got" ] || fail "GetDeviceInformation accepted a wrong password"
-echo "ok   GetDeviceInformation rejects a wrong password"
+got=$(curl_ --digest -u admin:wrong -o /dev/null -w '%{http_code}' -H 'Content-Type: application/soap+xml' \
+	-d '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><GetDeviceInformation '"$tds"'/></s:Body></s:Envelope>' \
+	http://172.30.1.1/onvif/device_service) || true
+[ "$got" = 401 ] || fail "GetDeviceInformation with a wrong password: HTTP $got, want 401"
+echo "ok   GetDeviceInformation rejects a wrong password with 401"
 got=$(soap http://172.30.1.1/onvif/device_service "<GetCapabilities $tds/>" | grep -o 'http://[^<]*media_service')
 [ "$got" = http://172.30.1.1/onvif/media_service ] || fail "GetCapabilities: media XAddr \"$got\""
 echo "ok   GetCapabilities: media XAddr $got"
@@ -174,8 +176,16 @@ docker run -d --name "$cam" --network "container:$netns" \
 	--security-opt no-new-privileges:true --read-only \
 	network-camsim:dev >/dev/null
 expect_stream rtsp://admin:admin@172.30.1.1/stream1 tcp
-got=$(soap http://172.30.1.1/onvif/device_service "<GetDeviceInformation $tds/>" admin:admin | element tds:Manufacturer)
-[ "$got" = CamSim ] || fail "ONVIF under the hardened container: \"$got\""
+# The HTTP server of a camera starts right after its RTSP server: retry
+# briefly instead of relying on the RTSP check above.
+i=0
+while :; do
+	got=$(soap http://172.30.1.1/onvif/device_service "<GetDeviceInformation $tds/>" admin:admin 2>/dev/null | element tds:Manufacturer)
+	[ "$got" = CamSim ] && break
+	i=$((i + 1))
+	[ "$i" -lt 10 ] || fail "ONVIF under the hardened container: \"$got\""
+	sleep 1
+done
 echo "ok   ONVIF on :80 under cap_drop ALL + NET_BIND_SERVICE"
 docker logs "$cam" 2>&1 | grep -q 'removed stale camera ip aliases.*172.30.1.200' ||
 	fail "stale alias not reported as removed"
