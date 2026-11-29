@@ -64,5 +64,5 @@ func newIPStrategy(cfg *config.Config, cams []config.ResolvedCamera, log *slog.L
 		return nil, nil, err
 	}
 	return s, []any{"interface", n.Interface, "pool", prefix,
-		"rtsp_port", opts.RTSPPort, "udp_rtp_port", opts.UDPRTPPort}, nil
+		"rtsp_port", opts.RTSPPort, "udp_rtp_port", opts.UDPRTPPort, "onvif_port", opts.HTTP.Port}, nil
 }

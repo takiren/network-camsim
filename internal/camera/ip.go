@@ -33,6 +33,9 @@ type AliasManager interface {
 // camera is running.
 type IPService func(cam *Camera, addr netip.Addr) (stop func(), err error)
 
+// ipStreamPath is the RTSP path of a camera in ip mode.
+const ipStreamPath = "/stream1"
+
 // IPOptions configures an [IPStrategy].
 type IPOptions struct {
 	// Pool hands out camera addresses. Required.
@@ -56,21 +59,39 @@ type IPOptions struct {
 	UDPRTPPort int
 	// DisableTCP rejects the TCP transport (see rtsp.Config.DisableTCP).
 	DisableTCP bool
+	// HTTP, when not nil, gives every camera its own ONVIF/HTTP server at
+	// <ip>:HTTP.Port with the ONVIF services at "/onvif/device_service" and
+	// "/onvif/media_service" and the snapshot at "/snapshot.jpg". It is
+	// started as an IPService, before Services. It needs a fixed RTSPPort,
+	// which ONVIF advertises in stream URIs.
+	HTTP *IPHTTPOptions
 	// Services are additional per-camera servers, started in order.
 	Services []IPService
 	// Logger defaults to slog.Default.
 	Logger *slog.Logger
 }
 
-// IPOptionsFromConfig derives the RTSP part of the ip-mode options from the
-// configuration: rtsp.port, rtsp.udp_rtp_port (when "udp" is among
-// rtsp.transports), network.ip.prefix_len and the fixed IPs of cams. Pool,
-// Aliases and Logger are left for the caller.
+// IPHTTPOptions configures the per-camera ONVIF/HTTP servers of ip mode.
+type IPHTTPOptions struct {
+	// Port is the HTTP port of every camera (onvif.port). Required.
+	Port int
+	HTTPOptions
+}
+
+// IPOptionsFromConfig derives the ip-mode options from the configuration:
+// rtsp.port, rtsp.udp_rtp_port (when "udp" is among rtsp.transports),
+// network.ip.prefix_len, the fixed IPs of cams, and ONVIF/HTTP on
+// onvif.port with onvif.auth_time_tolerance. Pool, Aliases and Logger are
+// left for the caller.
 func IPOptionsFromConfig(cfg *config.Config, cams []config.ResolvedCamera) IPOptions {
 	o := IPOptions{
 		PrefixLen:  cfg.Network.IP.PrefixLen,
 		RTSPPort:   cfg.RTSP.Port,
 		DisableTCP: true,
+		HTTP: &IPHTTPOptions{
+			Port:        cfg.ONVIF.Port,
+			HTTPOptions: httpOptionsFromTolerance(cfg.ONVIF.AuthTimeTolerance),
+		},
 	}
 	for _, t := range cfg.RTSP.Transports {
 		switch t {
@@ -90,7 +111,9 @@ func IPOptionsFromConfig(cfg *config.Config, cams []config.ResolvedCamera) IPOpt
 
 // IPStrategy implements ip mode (design 4.2): every camera gets its own
 // address from the pool, added as an IP alias on the interface, and its own
-// RTSP server bound to that address with the stream at "/stream1".
+// RTSP server bound to that address with the stream at "/stream1". With
+// IPOptions.HTTP, it also gets its own ONVIF/HTTP server on that address
+// ("/onvif/device_service", "/onvif/media_service", "/snapshot.jpg").
 type IPStrategy struct {
 	o   IPOptions
 	log *slog.Logger
@@ -111,6 +134,10 @@ func NewIPStrategy(o IPOptions) (*IPStrategy, error) {
 	if b := o.Pool.Prefix().Addr().BitLen(); o.PrefixLen < 1 || o.PrefixLen > b {
 		return nil, fmt.Errorf("camera: invalid alias prefix length %d", o.PrefixLen)
 	}
+	if o.HTTP != nil && (o.RTSPPort == 0 || o.HTTP.Port == 0) {
+		// ONVIF advertises both ports, so they must be known up front.
+		return nil, errors.New("camera: ip mode with ONVIF needs fixed RTSP and HTTP ports")
+	}
 	s := &IPStrategy{
 		o:        o,
 		log:      o.Logger,
@@ -119,6 +146,9 @@ func NewIPStrategy(o IPOptions) (*IPStrategy, error) {
 	}
 	if s.log == nil {
 		s.log = slog.Default()
+	}
+	if o.HTTP != nil {
+		s.o.Services = append([]IPService{s.httpService}, o.Services...)
 	}
 	for _, ip := range o.Reserved {
 		if err := o.Pool.Reserve(ip); err != nil {
@@ -170,7 +200,7 @@ func (s *IPStrategy) Attach(cam *Camera) (_ Attachment, err error) {
 	if t, ok := srv.Addr().(*net.TCPAddr); ok {
 		port = t.Port
 	}
-	a.ep = Endpoint{Host: host, RTSPPort: port, RTSPPath: "/stream1"}
+	a.ep = s.endpoint(cam, ip, port)
 	err = srv.AddMount(rtsp.Mount{
 		Path:           a.ep.RTSPPath,
 		Label:          cam.Name(),
@@ -284,4 +314,31 @@ func (a *ipAttachment) Detach() {
 	if err := a.s.release(a.alias.Addr()); err != nil {
 		a.s.log.Error("release camera ip", "camera", a.name, "ip", a.alias.Addr(), "error", err)
 	}
+}
+
+// endpoint returns the endpoint of cam at ip, whose RTSP server listens on
+// rtspPort. The HTTP part is filled in when IPOptions.HTTP is set.
+func (s *IPStrategy) endpoint(cam *Camera, ip netip.Addr, rtspPort int) Endpoint {
+	ep := Endpoint{Host: ip.String(), RTSPPort: rtspPort, RTSPPath: ipStreamPath}
+	if s.o.HTTP != nil {
+		ep.HTTPPort = s.o.HTTP.Port
+		ep.ONVIFPath = "/onvif"
+		if cam.Snapshot() != nil {
+			ep.SnapshotPath = "/snapshot.jpg"
+		}
+	}
+	return ep
+}
+
+// httpService is the IPService of IPOptions.HTTP: it serves newHTTPHandler
+// on <addr>:HTTP.Port. The endpoint given to the handler is built from addr
+// and the configured ports, since cam.Endpoint() is not set yet.
+func (s *IPStrategy) httpService(cam *Camera, addr netip.Addr) (func(), error) {
+	ep := s.endpoint(cam, addr, s.o.RTSPPort)
+	srv, err := startHTTPServer(net.JoinHostPort(ep.Host, strconv.Itoa(ep.HTTPPort)),
+		newHTTPHandler(cam, ep, s.o.HTTP.HTTPOptions), s.log.With("camera", cam.Name()))
+	if err != nil {
+		return nil, err
+	}
+	return srv.close, nil
 }
