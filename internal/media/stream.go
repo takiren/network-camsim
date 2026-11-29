@@ -31,6 +31,7 @@ var (
 	ErrUnsupportedNALU  = errors.New("unsupported NAL unit")
 	ErrMalformedNALU    = errors.New("malformed NAL unit")
 	ErrNoSliceInAccUnit = errors.New("access unit without slice data")
+	ErrInterlaced       = errors.New("interlaced stream (frame_mbs_only_flag=0); only progressive H.264 is supported")
 )
 
 // AccessUnit is one coded picture.
@@ -116,9 +117,9 @@ func Load(path string) (*Stream, error) {
 }
 
 // Parse splits an Annex-B H.264 elementary stream into access units and
-// validates it. The stream must start with an IDR access unit that carries
-// SPS and PPS, must not contain B slices, and must use a single SPS and PPS
-// throughout. Access unit delimiters, end-of-sequence/stream and filler NAL
+// validates it. The stream must be progressive (frame_mbs_only_flag=1), must
+// start with an IDR access unit that carries SPS and PPS, must not contain B
+// slices, and must use a single SPS and PPS throughout. Access unit delimiters, end-of-sequence/stream and filler NAL
 // units are dropped.
 //
 // The returned Stream references data, which must not be modified afterwards.
@@ -234,6 +235,11 @@ func Parse(data []byte) (*Stream, error) {
 	}
 	if len(s.sps) < 4 {
 		return nil, fmt.Errorf("%w: SPS too short", ErrMalformedNALU)
+	}
+	if !sps.FrameMbsOnlyFlag {
+		// Field pictures (PAFF) would be counted as frames and play at the
+		// wrong speed. MBAFF is rejected too, to keep the check simple.
+		return nil, ErrInterlaced
 	}
 
 	gop, lastIDR := 0, 0

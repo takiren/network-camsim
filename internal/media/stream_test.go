@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
@@ -19,6 +20,7 @@ const (
 	fixture        = "testdata/160x120_15fps_gop15.h264"
 	fixtureBFrames = "testdata/160x120_bframes.h264"
 	fixtureSlices4 = "testdata/160x120_slices4.h264"
+	fixtureInterl  = "testdata/160x120_interlaced.h264"
 )
 
 func readFixture(t *testing.T, name string) []byte {
@@ -342,6 +344,12 @@ func TestLoadErrors(t *testing.T) {
 	}
 	if _, err := Load(fixtureBFrames); !errors.Is(err, ErrBFrame) {
 		t.Errorf("Load(bframes) error = %v, want ErrBFrame", err)
+	}
+	_, err := Load(fixtureInterl)
+	if !errors.Is(err, ErrInterlaced) {
+		t.Errorf("Load(interlaced) error = %v, want ErrInterlaced", err)
+	} else if !strings.Contains(err.Error(), "only progressive") {
+		t.Errorf("Load(interlaced) error %q does not mention progressive-only support", err)
 	}
 }
 
