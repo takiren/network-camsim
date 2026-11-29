@@ -541,3 +541,23 @@ func TestSessionHook(t *testing.T) {
 		t.Errorf("SessionInfo = %+v", info)
 	}
 }
+
+func TestTrailingSlash(t *testing.T) {
+	for _, proto := range []gortsplib.Protocol{gortsplib.ProtocolTCP, gortsplib.ProtocolUDP} {
+		t.Run(proto.String(), func(t *testing.T) {
+			src := newTestSource(t)
+			s := newTestServer(t, Config{})
+			if err := s.AddMount(Mount{Path: "/cam/stream1", Source: src}); err != nil {
+				t.Fatal(err)
+			}
+			p, err := play(t, streamURL(s, "/cam/stream1/", ""), proto)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.next(t)
+			if n := s.Sessions("/cam/stream1"); n != 1 {
+				t.Errorf("Sessions = %d, want 1", n)
+			}
+		})
+	}
+}

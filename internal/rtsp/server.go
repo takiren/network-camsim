@@ -219,8 +219,14 @@ func (s *Server) Close() {
 	})
 }
 
-// lookup returns the mount at path, or nil.
+// lookup returns the mount at path, or nil. One trailing slash is ignored
+// ("/cam/stream1/" finds "/cam/stream1"): gortsplib strips it from DESCRIBE
+// paths but not from the SETUP path derived from a Content-Base ending in
+// "//".
 func (s *Server) lookup(path string) *mount {
+	if len(path) > 1 {
+		path = strings.TrimSuffix(path, "/")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.mounts[path]
