@@ -24,7 +24,9 @@
 // (GetSystemDateAndTime, GetCapabilities, GetServices, GetServiceCapabilities
 // of the device service, GetHostname) are served without authentication.
 // UsernameToken Created must be within the time tolerance of the device clock
-// and a nonce cannot be reused while it could still pass that check.
+// and a nonce cannot be reused while it could still pass that check. The
+// replay cache is bounded (8192 nonces); under a flood the nonces closest to
+// expiry are evicted early and their replays are not detected.
 //
 // Failures are answered with env:Sender / ter:NotAuthorized:
 //   - no credentials, or a bad HTTP Digest: HTTP 401 with a
