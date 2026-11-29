@@ -11,7 +11,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -185,11 +184,18 @@ func parseCreated(s string) (time.Time, error) {
 
 // challenge returns the WWW-Authenticate header value for HTTP Digest.
 func (a *authenticator) challenge(stale bool) string {
-	s := fmt.Sprintf(`Digest realm=%q, qop="auth", algorithm=MD5, nonce=%q`, a.realm, a.newServerNonce())
+	s := `Digest realm=` + quoteParam(a.realm) + `, qop="auth", algorithm=MD5, nonce="` + a.newServerNonce() + `"`
 	if stale {
 		s += `, stale=true`
 	}
 	return s
+}
+
+// quoteParam returns v as an HTTP quoted-string. Unlike %q it keeps
+// non-ASCII characters as they are, so the realm the client hashes is the
+// realm we compare against.
+func quoteParam(v string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(v) + `"`
 }
 
 // newServerNonce returns base64(timestamp || HMAC(key, timestamp)) so that

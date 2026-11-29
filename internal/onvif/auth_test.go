@@ -187,6 +187,22 @@ func TestHTTPDigest(t *testing.T) {
 	}
 }
 
+func TestHTTPDigestNonASCIIRealm(t *testing.T) {
+	const realm = `カメラ "東" \ 1`
+	_, msvc := authServer(t, onvif.Options{Realm: realm})
+	body := envelope12("", `<trt:GetProfiles/>`)
+	const ct = "application/soap+xml; charset=utf-8"
+	first := post(t, msvc, ct, body, nil)
+	challenge := first.header.Get("WWW-Authenticate")
+	if !strings.Contains(challenge, `realm="カメラ \"東\" \\ 1"`) {
+		t.Errorf("WWW-Authenticate = %q", challenge)
+	}
+	authz := digestAuthorizationOpts(challenge, realm, "pw", "/onvif/media_service")
+	if r := post(t, msvc, ct, body, http.Header{"Authorization": {authz}}); r.status != http.StatusOK {
+		t.Errorf("status = %d\n%s", r.status, r.raw)
+	}
+}
+
 func TestAuthDisabled(t *testing.T) {
 	dsvc, msvc := noAuthServer(t)
 	if r := soap12(t, dsvc, "", `<tds:GetDeviceInformation/>`); r.status != 200 {

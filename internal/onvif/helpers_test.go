@@ -8,10 +8,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
-	"fmt"
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -208,7 +208,13 @@ var digestNonceRE = regexp.MustCompile(`nonce="([^"]+)"`)
 // digestAuthorization computes an HTTP Digest Authorization header for a
 // challenge, as user admin in realm camsim for a POST to uri.
 func digestAuthorization(challenge, pass, uri string) string {
-	const user, realm, method = "admin", "camsim", http.MethodPost
+	return digestAuthorizationOpts(challenge, "camsim", pass, uri)
+}
+
+// digestAuthorizationOpts is digestAuthorization with a realm, leaving out
+// the named parameters (e.g. "nc", "cnonce") from the header.
+func digestAuthorizationOpts(challenge, realm, pass, uri string, omit ...string) string {
+	const user, method = "admin", http.MethodPost
 	m := digestNonceRE.FindStringSubmatch(challenge)
 	nonce := ""
 	if m != nil {
@@ -220,6 +226,18 @@ func digestAuthorization(challenge, pass, uri string) string {
 	cnonce := "0a4f113b"
 	nc := "00000001"
 	resp := h(strings.Join([]string{ha1, nonce, nc, cnonce, "auth", ha2}, ":"))
-	return fmt.Sprintf(`Digest username=%q, realm=%q, nonce=%q, uri=%q, qop=auth, nc=%s, cnonce=%q, response=%q, algorithm=MD5`,
-		user, realm, nonce, uri, nc, cnonce, resp)
+	q := func(v string) string {
+		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(v) + `"`
+	}
+	params := [][2]string{
+		{"username", q(user)}, {"realm", q(realm)}, {"nonce", q(nonce)}, {"uri", q(uri)},
+		{"qop", "auth"}, {"nc", nc}, {"cnonce", q(cnonce)}, {"response", q(resp)}, {"algorithm", "MD5"},
+	}
+	var parts []string
+	for _, p := range params {
+		if !slices.Contains(omit, p[0]) {
+			parts = append(parts, p[0]+"="+p[1])
+		}
+	}
+	return "Digest " + strings.Join(parts, ", ")
 }
