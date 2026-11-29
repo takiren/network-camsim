@@ -29,6 +29,14 @@ import (
 // silently dropped. YAML strictness follows the caller's decoder options
 // (goccy passes them through to UnmarshalYAML).
 //
+// Known limitation: the error for a rejected null carries the key name but
+// neither the YAML line/column nor the step index.
+//
+// TODO: implement yaml.NodeUnmarshaler (UnmarshalYAML(ast.Node)) instead of
+// InterfaceUnmarshaler, decode with yaml.NodeToValue and report the null
+// node's token position. Caller options are not passed to NodeUnmarshaler,
+// so that would also make YAML decoding of Step and Injection always strict.
+//
 // Set itself has no unmarshal methods on purpose: they would be promoted to
 // Step and Injection, which embed it, and break decoding of their own
 // fields.
