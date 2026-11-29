@@ -1,0 +1,15 @@
+# Test fixtures
+
+Generated with ffmpeg / libx264 (`testsrc2`, 160x120, 15 fps):
+
+```sh
+# 2 s, Main profile, no B frames, GOP 15 -> 30 frames, IDR at 0 and 15
+ffmpeg -f lavfi -i testsrc2=size=160x120:rate=15 -t 2 \
+  -c:v libx264 -profile:v main -pix_fmt yuv420p -bf 0 -g 15 -keyint_min 15 \
+  -sc_threshold 0 -x264-params repeat-headers=1 -f h264 160x120_15fps_gop15.h264
+
+# 1 s with B frames; Parse must reject it
+ffmpeg -f lavfi -i testsrc2=size=160x120:rate=15 -t 1 \
+  -c:v libx264 -profile:v main -pix_fmt yuv420p -bf 2 -g 15 -keyint_min 15 \
+  -sc_threshold 0 -x264-params repeat-headers=1 -f h264 160x120_bframes.h264
+```
