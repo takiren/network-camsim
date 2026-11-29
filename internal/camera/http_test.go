@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -341,6 +342,11 @@ func TestSnapshot(t *testing.T) {
 	if r.status != http.StatusOK || !bytes.Equal([]byte(r.body), want) {
 		t.Errorf("open snapshot: status %d, %d bytes", r.status, len(r.body))
 	}
+	// An unauthenticated HEAD of a protected snapshot gets the challenge.
+	r = httpGet(t, http.MethodHead, httpBase+"/entrance/snapshot.jpg", "")
+	if r.status != http.StatusUnauthorized || !strings.HasPrefix(r.header.Get("WWW-Authenticate"), "Digest ") || r.body != "" {
+		t.Errorf("unauthenticated HEAD: status %d, challenge %q", r.status, r.header.Get("WWW-Authenticate"))
+	}
 	r = httpGet(t, http.MethodHead, httpBase+"/open/snapshot.jpg", "")
 	if r.status != http.StatusOK || r.header.Get("Content-Length") != strconv.Itoa(len(want)) || r.body != "" {
 		t.Errorf("HEAD: status %d, length %q", r.status, r.header.Get("Content-Length"))
@@ -397,6 +403,62 @@ func TestHTTPRouting(t *testing.T) {
 	}
 	if r := httpGet(t, http.MethodGet, httpBase+"/open/snapshot.jpg", ""); r.status != http.StatusOK {
 		t.Errorf("snapshot after re-Add: status %d", r.status)
+	}
+}
+
+// TestHTTPConcurrentAddRemove sends requests to a camera while it is being
+// added and removed (run with -race). Every answer must be a clean 200 or
+// 404.
+func TestHTTPConcurrentAddRemove(t *testing.T) {
+	m, ps := newHTTPTestManager(t, "")
+	httpBase := "http://" + ps.HTTPAddr().String()
+	const env = `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>` +
+		`<GetStreamUri xmlns="http://www.onvif.org/ver10/media/wsdl"><ProfileToken>main</ProfileToken></GetStreamUri>` +
+		`</s:Body></s:Envelope>`
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	defer func() {
+		close(stop)
+		wg.Wait()
+	}()
+	for i := range 4 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				var (
+					resp *http.Response
+					err  error
+				)
+				if i%2 == 0 {
+					resp, err = http.Get(httpBase + "/flappy/snapshot.jpg")
+				} else {
+					resp, err = http.Post(httpBase+"/onvif/flappy/media_service", "application/soap+xml", strings.NewReader(env))
+				}
+				if err != nil {
+					t.Errorf("request: %v", err)
+					return
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
+					t.Errorf("status %d, want 200 or 404", resp.StatusCode)
+					return
+				}
+			}
+		})
+	}
+	for range 50 {
+		if _, err := m.Add(cam("flappy", "a")); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Remove("flappy"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
