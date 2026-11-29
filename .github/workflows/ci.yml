@@ -61,3 +61,16 @@ jobs:
           go-version-file: go.mod
       - name: go build
         run: go build ./...
+
+  netif-privileged:
+    name: Privileged netif tests (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build test binary
+        run: go test -race -c -o netif.test ./internal/netif
+      - name: Run privileged tests (creates dummy interfaces)
+        run: sudo CAMSIM_NETIF_PRIVILEGED=1 ./netif.test -test.v -test.count=1
