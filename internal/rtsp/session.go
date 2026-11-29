@@ -1,0 +1,154 @@
+package rtsp
+
+import (
+	"errors"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/bluenviron/gortsplib/v5"
+	"github.com/bluenviron/gortsplib/v5/pkg/description"
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
+	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
+
+	"github.com/takiren/network-camsim/internal/media"
+)
+
+// session is the state of one RTSP session set up on a mount. It owns a
+// dedicated ServerStream (own SSRC) and RTP encoder (own sequence number),
+// plus a random RTP timestamp offset, so sessions are independent of each
+// other even when they share a source.
+type session struct {
+	mount     *mount
+	ss        *gortsplib.ServerSession
+	stream    *gortsplib.ServerStream
+	medi      *description.Media
+	enc       *rtph264.Encoder // used by the sender goroutine only
+	tsOffset  uint32
+	remote    net.Addr
+	transport string
+	done      chan struct{} // closed when the session is closed
+	closeOnce sync.Once
+
+	mu     sync.Mutex
+	closed bool
+	hook   SessionHook   // created at the first PLAY
+	stop   chan struct{} // non-nil while a sender runs
+	exited chan struct{} // closed when that sender exits
+}
+
+// play starts the sender goroutine unless it is already running.
+func (s *session) play() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("rtsp: session closed")
+	}
+	if s.stop != nil {
+		return nil
+	}
+	sub, err := s.mount.Source.Subscribe()
+	if err != nil {
+		return err
+	}
+	if s.hook == nil && s.mount.NewSessionHook != nil {
+		s.hook = s.mount.NewSessionHook(SessionInfo{
+			Path:       s.mount.Path,
+			Label:      s.mount.Label,
+			RemoteAddr: s.remote,
+			Transport:  s.transport,
+			Done:       s.done,
+		})
+	}
+	s.stop = make(chan struct{})
+	s.exited = make(chan struct{})
+	go s.send(sub, s.hook, s.stop, s.exited)
+	return nil
+}
+
+// pause stops the sender goroutine and waits for it to exit.
+func (s *session) pause() {
+	s.mu.Lock()
+	stop, exited := s.stop, s.exited
+	s.stop, s.exited = nil, nil
+	s.mu.Unlock()
+	if stop != nil {
+		close(stop)
+		<-exited
+	}
+}
+
+// close stops the sender, closes the session's stream (which closes the
+// gortsplib session) and waits for the sender to exit. It is idempotent.
+func (s *session) close() {
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		s.closed = true
+		s.mu.Unlock()
+		close(s.done)
+		s.pause()
+		s.stream.Close()
+		s.ss.Close()
+	})
+}
+
+// send packetizes the access units of sub and writes them to the session's
+// stream until stop is closed or the source goes away.
+func (s *session) send(sub *media.Subscription, hook SessionHook, stop <-chan struct{}, exited chan<- struct{}) {
+	defer close(exited)
+	defer sub.Close()
+
+	var (
+		started  bool
+		firstPTS int64
+		startNTP time.Time
+	)
+	for {
+		var au media.AccessUnit
+		select {
+		case <-stop:
+			return
+		case a, ok := <-sub.C():
+			if !ok {
+				// The source was closed under us; end the session.
+				s.ss.Close()
+				return
+			}
+			au = a
+		}
+		if hook != nil && !hook.AccessUnit(&au) {
+			continue
+		}
+		pkts, err := s.enc.Encode(au.NALUs)
+		if err != nil {
+			s.mount.srv.log.Warn("rtsp: packetize", "mount", s.mount.Label, "error", err)
+			continue
+		}
+		if !started {
+			started, firstPTS, startNTP = true, au.PTS, time.Now()
+		}
+		// uint32 conversion wraps modulo 2^32 as RTP timestamps do.
+		ts := s.tsOffset + uint32(au.PTS)
+		for _, p := range pkts {
+			p.Timestamp = ts
+		}
+		ntp := startNTP.Add(ptsToDuration(au.PTS - firstPTS))
+		if hook != nil {
+			pkts = hook.Packets(pkts)
+		}
+		for _, p := range pkts {
+			err := s.stream.WritePacketRTPWithNTP(s.medi, p, ntp)
+			if _, ok := errors.AsType[liberrors.ErrServerStreamClosed](err); ok {
+				return
+			}
+		}
+	}
+}
+
+// ptsToDuration converts 90 kHz ticks to a duration without overflowing for
+// long-running streams.
+func ptsToDuration(pts int64) time.Duration {
+	sec := pts / media.ClockRate
+	rem := pts % media.ClockRate
+	return time.Duration(sec)*time.Second + time.Duration(rem)*time.Second/media.ClockRate
+}
