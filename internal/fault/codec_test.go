@@ -226,6 +226,78 @@ func TestParseRTSPError(t *testing.T) {
 	}
 }
 
+func TestNullFaults(t *testing.T) {
+	yamlStrict := func(src string, v any) error { return yaml.UnmarshalWithOptions([]byte(src), v, yaml.Strict()) }
+	accepted := []Kind{KindOffline, KindDisconnect, KindFreeze, KindIDROnly, KindAuthFail, KindTSJump}
+	rejected := []Kind{KindLoss, KindDelay, KindRTSPError, KindONVIFError, KindONVIFDelay, KindClockSkew}
+
+	type tcase struct{ name, src string }
+	// Each step also has another (non-null) fault, so that "no fault
+	// specified" cannot be what catches a dropped null.
+	companion := func(k Kind) Kind {
+		if k == KindAuthFail {
+			return KindFreeze
+		}
+		return KindAuthFail
+	}
+	srcs := func(k Kind) []tcase {
+		o := string(companion(k))
+		return []tcase{
+			{"yaml-empty", "steps:\n  - after: 1s\n    " + o + ": {}\n    " + string(k) + ":\n    for: 2s\n"},
+			{"yaml-null", "steps:\n  - after: 1s\n    " + o + ": {}\n    " + string(k) + ": null\n    for: 2s\n"},
+			{"yaml-tilde", "steps:\n  - after: 1s\n    " + o + ": {}\n    " + string(k) + ": ~\n    for: 2s\n"},
+			{"json", `{"steps":[{"after":"1s","` + o + `":{},"` + string(k) + `":null,"for":"2s"}]}`},
+		}
+	}
+	dec := func(name, src string, v any) error {
+		if name == "json" {
+			return json.Unmarshal([]byte(src), v)
+		}
+		return yamlStrict(src, v)
+	}
+	for _, k := range accepted {
+		for _, c := range srcs(k) {
+			var sc Scenario
+			if err := dec(c.name, c.src, &sc); err != nil {
+				t.Errorf("%s %s: %v", c.name, k, err)
+				continue
+			}
+			st := sc.Steps[0]
+			if !st.Has(k) || !st.Has(companion(k)) || st.After != Duration(time.Second) || st.For != Duration(2*time.Second) {
+				t.Errorf("%s %s: got %+v", c.name, k, st)
+			}
+		}
+	}
+	for _, k := range rejected {
+		for _, c := range srcs(k) {
+			var sc Scenario
+			if err := dec(c.name, c.src, &sc); err == nil || !strings.Contains(err.Error(), "must not be null") {
+				t.Errorf("%s %s: want null error, got %v", c.name, k, err)
+			}
+		}
+	}
+
+	// Injection, both codecs.
+	var in Injection
+	if err := json.Unmarshal([]byte(`{"freeze":null,"for":"3s"}`), &in); err != nil || in.Freeze == nil || in.For != Duration(3*time.Second) {
+		t.Fatalf("json injection: %+v, %v", in, err)
+	}
+	if err := json.Unmarshal([]byte(`{"loss":null}`), &in); err == nil {
+		t.Fatal("json injection loss null: want error")
+	}
+	in = Injection{}
+	if err := yamlStrict("offline:\nfor: 3s\n", &in); err != nil || in.Offline == nil || in.For != Duration(3*time.Second) {
+		t.Fatalf("yaml injection: %+v, %v", in, err)
+	}
+	if err := yamlStrict("clock_skew:\n", &in); err == nil {
+		t.Fatal("yaml injection clock_skew null: want error")
+	}
+	// Strict mode still rejects unknown keys through the custom unmarshalers.
+	if err := yamlStrict("bogus: {}\nfreeze: {}\n", &in); err == nil {
+		t.Fatal("want unknown key error")
+	}
+}
+
 func TestONVIFMatches(t *testing.T) {
 	all := &ONVIFError{}
 	some := &ONVIFDelay{Actions: []string{"GetProfiles"}}

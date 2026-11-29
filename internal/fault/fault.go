@@ -209,6 +209,11 @@ type ClockSkew struct {
 // Set is a set of faults, at most one per kind. A nil field means the fault
 // is not present. Set values are comparable with ==; the pointed-to values
 // must be treated as immutable once handed to a State.
+//
+// When decoded as part of a Step or Injection, a fault written as null is
+// accepted as {} for kinds without required parameters (offline,
+// disconnect, freeze, idr_only, auth_fail, ts_jump) and rejected for the
+// others; see null.go for the rationale.
 type Set struct {
 	Offline    *Offline    `yaml:"offline,omitempty" json:"offline,omitempty"`
 	Disconnect *Disconnect `yaml:"disconnect,omitempty" json:"disconnect,omitempty"`
