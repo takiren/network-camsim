@@ -56,6 +56,12 @@ func wsse(user, pass string, digest bool, created time.Time, nonce []byte) strin
 		nonce = make([]byte, 16)
 		_, _ = rand.Read(nonce)
 	}
+	return wsseNonceText(user, pass, digest, created, nonce, base64.StdEncoding.EncodeToString(nonce))
+}
+
+// wsseNonceText is wsse with the Nonce element text given verbatim (it is
+// inserted into the XML unescaped).
+func wsseNonceText(user, pass string, digest bool, created time.Time, nonce []byte, nonceText string) string {
 	c := created.UTC().Format("2006-01-02T15:04:05.000Z")
 	pwType := "PasswordText"
 	pw := pass
@@ -70,7 +76,7 @@ func wsse(user, pass string, digest bool, created time.Time, nonce []byte) strin
 	return `<Security s:mustUnderstand="1" xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd">` +
 		`<UsernameToken><Username>` + user + `</Username>` +
 		`<Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#` + pwType + `">` + pw + `</Password>` +
-		`<Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">` + base64.StdEncoding.EncodeToString(nonce) + `</Nonce>` +
+		`<Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">` + nonceText + `</Nonce>` +
 		`<Created xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">` + c + `</Created>` +
 		`</UsernameToken></Security>`
 }

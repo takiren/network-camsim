@@ -117,17 +117,21 @@ func (a *authenticator) checkWSSE(tok *usernameToken, cred Credentials, deviceNo
 	pwType := strings.TrimSpace(tok.Password.Type)
 	pw := tok.Password.Value
 
+	// The decoded bytes are both hashed and used as the replay cache key:
+	// Base64 has many spellings of the same bytes (line breaks, non-zero
+	// padding bits), so keying on the text would let replays through.
+	raw, err := base64.StdEncoding.DecodeString(nonce)
+	if err != nil {
+		// Not Base64 despite the EncodingType: some clients hash the nonce
+		// text as is.
+		raw = []byte(nonce)
+	}
+
 	switch pwType {
 	case wssPwDig:
 		// ONVIF clients always send Created and Nonce with a digest.
 		if created == "" || nonce == "" {
 			return false
-		}
-		raw, err := base64.StdEncoding.DecodeString(nonce)
-		if err != nil {
-			// Not Base64 despite the EncodingType: some clients hash the
-			// nonce text as is.
-			raw = []byte(nonce)
 		}
 		h := sha1.New()
 		h.Write(raw)
@@ -156,7 +160,7 @@ func (a *authenticator) checkWSSE(tok *usernameToken, cred Credentials, deviceNo
 		}
 	}
 	if nonce != "" {
-		if !a.nonces.add(cred.Username+"\x00"+nonce, a.now().Add(2*a.tolerance), a.now()) {
+		if !a.nonces.add(cred.Username+"\x00"+string(raw), a.now().Add(2*a.tolerance), a.now()) {
 			return false // replayed nonce
 		}
 	}

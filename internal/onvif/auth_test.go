@@ -1,6 +1,7 @@
 package onvif_test
 
 import (
+	"encoding/base64"
 	"net/http"
 	"strings"
 	"testing"
@@ -93,6 +94,28 @@ func TestWSSecurity(t *testing.T) {
 		// A fresh nonce still works.
 		if r := soap12(t, dsvc, wsse("admin", "pw", true, now, nil), req); r.status != 200 {
 			t.Errorf("fresh nonce: status %d", r.status)
+		}
+	})
+
+	t.Run("NonceReplayWithOtherBase64Spelling", func(t *testing.T) {
+		// "ff" is "ZmY=" in canonical Base64; "ZmZ=" sets padding bits
+		// that StdEncoding ignores.
+		nonce := []byte("replay-nonceff")
+		text := base64.StdEncoding.EncodeToString(nonce)
+		if r := soap12(t, dsvc, wsseNonceText("admin", "pw", true, now, nonce, text), req); r.status != 200 {
+			t.Fatalf("first use: status %d", r.status)
+		}
+		if !strings.HasSuffix(text, "ZmY=") {
+			t.Fatalf("test nonce encodes to %q, want suffix ZmY=", text)
+		}
+		for name, spelling := range map[string]string{
+			"LineBreak":   text[:8] + "\n" + text[8:],
+			"CREntity":    text[:8] + "&#13;" + text[8:],
+			"PaddingBits": strings.TrimSuffix(text, "ZmY=") + "ZmZ=",
+		} {
+			if r := soap12(t, dsvc, wsseNonceText("admin", "pw", true, now, nonce, spelling), req); r.status != 400 {
+				t.Errorf("%s replay: status %d, want 400", name, r.status)
+			}
 		}
 	})
 
