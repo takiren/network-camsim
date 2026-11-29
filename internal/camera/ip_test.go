@@ -43,6 +43,12 @@ func (f *fakeAliases) Add(p netip.Prefix) error {
 	return nil
 }
 
+func (f *fakeAliases) setAddErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.addErr = err
+}
+
 func (f *fakeAliases) Remove(p netip.Prefix) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -331,6 +337,46 @@ func TestIPStrategyAddressAllocation(t *testing.T) {
 	}
 	if err := pool2.Reserve(fixed); err != nil {
 		t.Errorf("failed NewIPStrategy left a reservation: %v", err)
+	}
+}
+
+// A fixed IP known in advance stays set aside for its camera across
+// remove / re-add, and across a failed Attach.
+func TestIPStrategyFixedIPSurvivesRemove(t *testing.T) {
+	pool := mustPool(t, "127.0.0.0/30") // .1 - .2
+	fixed := netip.MustParseAddr("127.0.0.1")
+	fa := newFakeAliases()
+	m, _ := newIPTestManager(t, IPOptions{
+		Pool: pool, Aliases: fa, PrefixLen: 32, Reserved: []netip.Addr{fixed},
+	})
+	fixedCam := config.ResolvedCamera{Name: "fixed", Source: "a", IP: fixed}
+
+	if _, err := m.Add(fixedCam); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Remove("fixed"); err != nil {
+		t.Fatal(err)
+	}
+	fa.setAddErr(errors.New("boom"))
+	if _, err := m.Add(fixedCam); err == nil {
+		t.Fatal("Add succeeded with a failing alias manager")
+	}
+
+	// Automatic allocation must not hand out the fixed IP...
+	s := m.strategy.(*IPStrategy)
+	if ip, err := s.acquire(netip.Addr{}); err != nil || ip != netip.MustParseAddr("127.0.0.2") {
+		t.Errorf("acquire auto = %v, %v", ip, err)
+	}
+	// ...so the fixed camera can come back.
+	fa.setAddErr(nil)
+	if _, err := m.Add(fixedCam); err != nil {
+		t.Fatalf("re-adding the fixed camera: %v", err)
+	}
+
+	// After Close, the reservation is returned to the pool.
+	m.Close()
+	if err := pool.Reserve(fixed); err != nil {
+		t.Errorf("fixed ip not released after Close: %v", err)
 	}
 }
 

@@ -24,7 +24,13 @@ type AliasManager interface {
 // IPService starts an additional per-camera server bound to the camera's
 // address in ip mode, such as ONVIF/HTTP on onvif.port. It is called after
 // the camera's alias is up and its RTSP server runs, and returns a function
-// that stops the server (called on Detach, before the alias is removed).
+// that stops the server. On Detach, stop is called first: before the RTSP
+// server is closed and the alias is removed.
+//
+// IPService runs while the camera is still being attached, so cam.Endpoint()
+// is the zero Endpoint at that point. Build addresses and URLs from addr
+// (and the configured ports), or read cam.Endpoint() per request, once the
+// camera is running.
 type IPService func(cam *Camera, addr netip.Addr) (stop func(), err error)
 
 // IPOptions configures an [IPStrategy].
@@ -38,7 +44,9 @@ type IPOptions struct {
 	// Reserved are fixed camera IPs known in advance (from the
 	// configuration). They are reserved in the pool up front, so that
 	// automatic allocation never hands them to another camera added
-	// earlier. A camera with one of these IPs claims the reservation.
+	// earlier. A camera with one of these IPs claims the reservation, and
+	// gives it back (rather than to the pool) when it is removed, so the
+	// address stays set aside for it until the strategy is closed.
 	Reserved []netip.Addr
 	// RTSPPort is the RTSP (TCP) port of every camera (rtsp.port). 0 picks
 	// a free port per camera (tests).
@@ -87,8 +95,11 @@ type IPStrategy struct {
 	o   IPOptions
 	log *slog.Logger
 
+	fixed map[netip.Addr]struct{} // o.Reserved; read-only after NewIPStrategy
+
 	mu       sync.Mutex
-	reserved map[netip.Addr]struct{} // pre-reserved, not yet claimed
+	reserved map[netip.Addr]struct{} // fixed IPs reserved in the pool, not claimed
+	closed   bool
 }
 
 // NewIPStrategy returns an ip-mode strategy. Fixed IPs in o.Reserved are
@@ -100,7 +111,12 @@ func NewIPStrategy(o IPOptions) (*IPStrategy, error) {
 	if b := o.Pool.Prefix().Addr().BitLen(); o.PrefixLen < 1 || o.PrefixLen > b {
 		return nil, fmt.Errorf("camera: invalid alias prefix length %d", o.PrefixLen)
 	}
-	s := &IPStrategy{o: o, log: o.Logger, reserved: make(map[netip.Addr]struct{})}
+	s := &IPStrategy{
+		o:        o,
+		log:      o.Logger,
+		fixed:    make(map[netip.Addr]struct{}),
+		reserved: make(map[netip.Addr]struct{}),
+	}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -110,6 +126,7 @@ func NewIPStrategy(o IPOptions) (*IPStrategy, error) {
 			return nil, fmt.Errorf("camera: reserve fixed ip: %w", err)
 		}
 		s.reserved[ip] = struct{}{}
+		s.fixed[ip] = struct{}{}
 	}
 	return s, nil
 }
@@ -176,7 +193,12 @@ func (s *IPStrategy) Attach(cam *Camera) (_ Attachment, err error) {
 }
 
 // Close implements Strategy. It returns the unclaimed fixed IPs to the pool.
-func (s *IPStrategy) Close() { s.releaseReserved() }
+func (s *IPStrategy) Close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.releaseReserved()
+}
 
 // acquire returns the camera's address: fixed (claiming a pre-reservation
 // or reserving it now) or the lowest free one.
@@ -195,6 +217,19 @@ func (s *IPStrategy) acquire(fixed netip.Addr) (netip.Addr, error) {
 		return netip.Addr{}, err
 	}
 	return fixed, nil
+}
+
+// release gives back the address of a detached camera: a fixed IP known in
+// advance goes back to the reservations, any other address to the pool.
+func (s *IPStrategy) release(ip netip.Addr) error {
+	s.mu.Lock()
+	if _, ok := s.fixed[ip]; ok && !s.closed {
+		s.reserved[ip] = struct{}{} // still reserved in the pool
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+	return s.o.Pool.Release(ip)
 }
 
 func (s *IPStrategy) releaseReserved() {
@@ -229,7 +264,7 @@ func (a *ipAttachment) Sessions() int {
 }
 
 // Detach stops the services and the RTSP server, removes the alias and
-// returns the address to the pool. It also undoes a partial Attach.
+// gives the address back (see IPStrategy.release). It also undoes a partial Attach.
 func (a *ipAttachment) Detach() {
 	for i := len(a.stops) - 1; i >= 0; i-- {
 		a.stops[i]()
@@ -246,7 +281,7 @@ func (a *ipAttachment) Detach() {
 		}
 		a.aliasUp = false
 	}
-	if err := a.s.o.Pool.Release(a.alias.Addr()); err != nil {
+	if err := a.s.release(a.alias.Addr()); err != nil {
 		a.s.log.Error("release camera ip", "camera", a.name, "ip", a.alias.Addr(), "error", err)
 	}
 }
