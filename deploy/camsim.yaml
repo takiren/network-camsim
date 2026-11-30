@@ -17,6 +17,13 @@
 #   back-door  172.30.1.50  rtsp://172.30.1.50/stream1 (no auth)
 version: 1
 
+api:
+  # The Control API used by the camsim CLI. The default is 127.0.0.1:9000;
+  # 0.0.0.0 makes it reachable at 172.30.0.10:9000 from the host and from
+  # other containers. It has no authentication and returns the camera
+  # passwords: do not expose it to untrusted networks.
+  listen: 0.0.0.0:9000
+
 network:
   mode: ip
   ip:

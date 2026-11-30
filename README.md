@@ -67,12 +67,31 @@ docker compose -f deploy/compose.yaml down
 
 ip モードは Linux でのみ動きます。macOS で `camsim serve` を直接実行する場合は path モードを使ってください。
 
-### 予定 (Control API / CLI)
+## CLI (Control API)
+
+`camsim serve` は Control API (REST) を起動し、`camsim` の CLI はそれを使ってカメラの状態を確認したり、カメラを追加・削除したりします。実行時に追加・削除したカメラはメモリ上にだけ保持し、デーモンを再起動すると設定ファイルの状態に戻ります。
+
+```sh
+camsim status                                   # 全体の状態とカメラ一覧 (-o json も可)
+camsim status gate-01                           # 1 台の詳細 (実際に効いている設定、URL)
+camsim add gate --count 10                      # gate-NN を 10 台。既存の gate-01..10 があれば gate-11..20
+camsim add lobby --no-auth --source default     # 1 台。--user/--password、--ip、--manufacturer/--model も指定可
+camsim add -f cameras.yaml                      # 設定ファイルの cameras: と同じ形式で書いたファイルから (- で標準入力)
+camsim remove 'gate-*' entrance                 # 名前かグロブで削除。--all で全台
+camsim config export > camsim.yaml              # 現在の状態 (実行時に追加したカメラを含む) を設定ファイルとして書き出す
+```
+
+- 接続先の API は `--api` > 環境変数 `CAMSIM_API` > `http://127.0.0.1:9000` の順で決まります
+- API の listen アドレスは設定の `api.listen` です。既定値は `127.0.0.1:9000` (ローカルからのみ) です。**API には認証がなく、カメラのパスワードも返します**。信頼できないネットワークには公開しないでください
+- 終了コード: 0 = 成功、1 = エラー、2 = 引数の誤り、3 = API に接続できない
+
+docker compose (ip モード) では、[deploy/camsim.yaml](deploy/camsim.yaml) で `api.listen: 0.0.0.0:9000` を指定しているので、コンテナ内からもホストからも使えます。
 
 ```sh
 docker compose -f deploy/compose.yaml exec camsim camsim status
 docker compose -f deploy/compose.yaml exec camsim camsim add gate --count 10
 docker compose -f deploy/compose.yaml exec camsim camsim remove 'gate-*'
+camsim --api http://172.30.0.10:9000 status    # ホスト (Linux / OrbStack) から
 ```
 
 ## License

@@ -9,7 +9,9 @@
 #     another container on the "camsim" network (TCP and UDP, Digest auth).
 #     Checks ONVIF and the snapshot with curl: GetDeviceInformation,
 #     GetCapabilities, GetStreamUri (whose URL is then probed) and
-#     /snapshot.jpg, with HTTP Digest auth.
+#     /snapshot.jpg, with HTTP Digest auth. Adds and removes a camera with
+#     the CLI in the container and reads it through the API at
+#     172.30.0.10:9000 from another container.
 #  2. Checks the IP alias lifecycle on a real kernel: camsim removes a stale
 #     alias left in the pool at startup, adds one alias per camera and
 #     removes them all on shutdown.
@@ -161,6 +163,26 @@ got=$(curl_ -o /dev/null -w '%{http_code}' http://172.30.1.1/snapshot.jpg)
 got=$(curl_ --digest -u admin:admin -o /dev/null -w '%{http_code} %{content_type}' http://172.30.1.1/snapshot.jpg)
 [ "$got" = "200 image/jpeg" ] || fail "snapshot: $got"
 echo "ok   /snapshot.jpg: 401 without credentials, $got with Digest"
+
+log "1c. Control API and CLI"
+out=$($compose exec -T camsim camsim status)
+echo "$out" | grep -Eq '^entrance +172\.30\.1\.1 +rtsp://172\.30\.1\.1/stream1 +http://172\.30\.1\.1/onvif/device_service +running' ||
+	fail "camsim status: $out"
+echo "ok   camsim status (in the container)"
+out=$($compose exec -T camsim camsim add lobby --no-auth)
+[ "$out" = "lobby  rtsp://172.30.1.5/stream1" ] || fail "camsim add: $out"
+echo "ok   camsim add: $out"
+expect_stream rtsp://172.30.1.5/stream1 tcp
+# The API from another container on the camsim network.
+out=$(curl_ http://172.30.0.10:9000/api/v1/cameras/lobby)
+echo "$out" | grep -q '"ip": "172.30.1.5"' || fail "GET /api/v1/cameras/lobby: $out"
+echo "ok   API at 172.30.0.10:9000: lobby has ip 172.30.1.5"
+out=$($compose exec -T camsim camsim remove 'lob*')
+[ "$out" = lobby ] || fail "camsim remove: $out"
+if probe rtsp://172.30.1.5/stream1 tcp >/dev/null 2>&1; then
+	fail "removed camera 172.30.1.5 still answers"
+fi
+echo "ok   camsim remove: lobby no longer answers"
 
 log "2. alias lifecycle"
 # The compose camsim uses the same pool; stop it so the addresses are free.

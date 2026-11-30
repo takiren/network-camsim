@@ -8,6 +8,12 @@
 # addresses are reachable from containers on the "camsim" network, from a
 # Linux host and from macOS with OrbStack, but not from the host with Docker
 # Desktop (use path mode and publish the ports there).
+#
+# The Control API listens on 172.30.0.10:9000 (api.listen in
+# deploy/camsim.yaml); use the CLI inside the container or from the host:
+#
+#   docker compose -f deploy/compose.yaml exec camsim camsim status
+#   camsim --api http://172.30.0.10:9000 status
 name: camsim
 
 services:
@@ -30,7 +36,7 @@ services:
     networks:
       camnet:
         ipv4_address: 172.30.0.10
-    # Only with Docker Desktop (path mode):
+    # Only with Docker Desktop (path mode, with api.listen: 0.0.0.0:9000):
     # ports: ["127.0.0.1:9000:9000", "127.0.0.1:8554:8554", "127.0.0.1:8080:8080"]
 
 networks:

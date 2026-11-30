@@ -54,7 +54,8 @@ type Config struct {
 
 // API configures the Control API server.
 type API struct {
-	// Listen is the host:port the REST API listens on. Default 0.0.0.0:9000.
+	// Listen is the host:port the REST API listens on. Default 127.0.0.1:9000
+	// (local only: the API has no authentication and returns passwords).
 	Listen string `yaml:"listen"`
 }
 
@@ -160,13 +161,19 @@ func Parse(data []byte) (*Config, error) {
 }
 
 // Load reads the file at path and parses it like Parse. Relative source and
-// snapshot paths are resolved against the directory of path.
+// snapshot paths are resolved against the directory of path and made
+// absolute, so they do not depend on the working directory (and the exported
+// configuration can be loaded from anywhere).
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
-	cfg, err := parse(data, filepath.Dir(path))
+	dir, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+	cfg, err := parse(data, dir)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -198,7 +205,7 @@ func parse(data []byte, dir string) (*Config, error) {
 // defaultConfig returns a Config holding the default of every global setting.
 func defaultConfig() Config {
 	return Config{
-		API: API{Listen: "0.0.0.0:9000"},
+		API: API{Listen: "127.0.0.1:9000"},
 		Network: Network{
 			Mode: ModePath,
 			IP:   IPNetwork{Interface: "eth0", Pool: "172.30.1.0/24", PrefixLen: 16},

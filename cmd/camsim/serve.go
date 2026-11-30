@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/takiren/network-camsim/internal/api"
 	"github.com/takiren/network-camsim/internal/camera"
 	"github.com/takiren/network-camsim/internal/config"
 )
@@ -82,8 +83,15 @@ func runServe(ctx context.Context, cfgPath string, log *slog.Logger, ready func(
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
+	apiSrv := api.New(api.Options{Config: cfg, Manager: mgr, Version: version, Logger: log})
+	apiAddr, err := apiSrv.Start(cfg.API.Listen)
+	if err != nil {
+		return err
+	}
+	defer apiSrv.Close() // before mgr.Close: no API request touches a closed manager
+
 	log.Info("camsim started", append([]any{"version", version, "mode", cfg.Network.Mode,
-		"cameras", len(cams)}, attrs...)...)
+		"api", apiAddr.String(), "cameras", len(cams)}, attrs...)...)
 	if ready != nil {
 		ps, _ := strategy.(*camera.PathStrategy) // nil outside path mode
 		ready(mgr, ps)

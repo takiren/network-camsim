@@ -13,6 +13,13 @@
 # http://<host>:8080/<name>/snapshot.jpg.
 version: 1
 
+api:
+  # The Control API used by the camsim CLI (camsim status / add / remove).
+  # It has no authentication and returns the camera passwords, so it listens
+  # on localhost only by default; use 0.0.0.0:9000 to reach it from elsewhere
+  # (only on a trusted network).
+  listen: 127.0.0.1:9000
+
 network:
   mode: path               # for ip mode (docker compose), see deploy/camsim.yaml
   path:
