@@ -51,3 +51,32 @@ type SessionHook interface {
 	// must be copied before being modified. SSRC is set when sending.
 	Packets(ctx context.Context, pkts []*rtp.Packet) []*rtp.Packet
 }
+
+// RequestAction tells the server how to alter one RTSP request. The zero
+// value means "handle normally". It is returned by [Mount.Intercept].
+type RequestAction struct {
+	// Drop closes the connection without answering. The request has no
+	// effect.
+	Drop bool
+	// Status, if non-zero, answers the request with this status code
+	// instead of handling it. DESCRIBE, SETUP, PLAY and PAUSE have no
+	// effect; requests gortsplib answers by itself (OPTIONS, TEARDOWN,
+	// GET_PARAMETER and SET_PARAMETER inside a session) are still handled
+	// and only their response is replaced.
+	Status int
+	// FailAuth rejects the credentials of DESCRIBE and SETUP as if they
+	// were wrong (401), even when they are correct or authentication is
+	// disabled. Other methods are not authenticated and are not affected.
+	FailAuth bool
+}
+
+// Intercept is consulted for every request on a mount (design 8.2: a fault
+// check at the entrance of the control path). method is the RTSP method
+// (e.g. "DESCRIBE").
+//
+// It runs on the connection's goroutine before the request is handled and
+// may block (e.g. to make the camera a black hole); ctx is canceled when the
+// mount is removed or the server is closed, and a blocking Intercept must
+// return promptly then. A client that goes away while Intercept blocks is
+// only noticed once it returns.
+type Intercept func(ctx context.Context, method string) RequestAction
