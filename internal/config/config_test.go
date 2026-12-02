@@ -74,17 +74,12 @@ func TestLoadExample(t *testing.T) {
 		t.Errorf("entrance device = %+v, want %+v", entrance.Device, wantDev)
 	}
 
-	var sc struct {
-		Steps []map[string]any `yaml:"steps"`
+	if len(back.Faults.Steps) != 1 || back.Faults.Steps[0].Offline == nil ||
+		back.Faults.Steps[0].After.D() != time.Minute || back.Faults.Steps[0].For.D() != 30*time.Second {
+		t.Errorf("back-door faults = %+v, want one offline step after 60s for 30s", back.Faults)
 	}
-	if err := back.Faults.Decode(&sc); err != nil {
-		t.Fatalf("back-door Faults.Decode() error = %v", err)
-	}
-	if len(sc.Steps) != 1 {
-		t.Errorf("back-door fault steps = %v, want 1 step", sc.Steps)
-	}
-	if raw, _ := entrance.Faults.MarshalYAML(); strings.TrimSpace(string(raw)) != "{}" {
-		t.Errorf("entrance faults = %q, want {}", raw)
+	if !entrance.Faults.IsEmpty() {
+		t.Errorf("entrance faults = %+v, want empty", entrance.Faults)
 	}
 }
 

@@ -161,11 +161,8 @@ func TestAddCamerasBody(t *testing.T) {
 		*back[0].Auth.User != "u" || back[0].Auth.Password != nil || *back[0].Device.Model != "M" {
 		t.Errorf("decoded %s as %+v", body, back)
 	}
-	var f struct {
-		Steps []map[string]any `yaml:"steps"`
-	}
-	if err := back[0].Faults.Decode(&f); err != nil || len(f.Steps) != 1 {
-		t.Errorf("faults = %+v, %v (body %s)", f, err, body)
+	if f := back[0].Faults; f == nil || len(f.Steps) != 1 {
+		t.Errorf("faults = %+v (body %s)", f, body)
 	}
 	if !back[1].Auth.Disabled || back[1].IP != "10.0.0.5" || back[1].Count != nil {
 		t.Errorf("decoded %s as %+v", body, back[1])

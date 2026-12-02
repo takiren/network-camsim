@@ -12,13 +12,14 @@
 package config
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/goccy/go-yaml"
+
+	"github.com/takiren/network-camsim/internal/fault"
 )
 
 // Version is the only supported value of the top-level "version" field.
@@ -134,8 +135,9 @@ type CameraSettings struct {
 	Auth *AuthSpec `yaml:"auth,omitempty"`
 	// Device overrides the ONVIF device information.
 	Device *DeviceSpec `yaml:"device,omitempty"`
-	// Faults is the fault scenario (opaque for now, see Faults).
-	Faults *Faults `yaml:"faults,omitempty"`
+	// Faults is the fault scenario (design 8.3). It is merged as a single
+	// value: a camera's faults replace the defaults' faults as a whole.
+	Faults *fault.Scenario `yaml:"faults,omitempty"`
 }
 
 // CameraSpec is one element of "cameras" as written in the file (or sent to
@@ -302,36 +304,4 @@ type DeviceSpec struct {
 	Firmware     *string `yaml:"firmware,omitempty"`
 	Serial       *string `yaml:"serial,omitempty"`
 	HardwareID   *string `yaml:"hardware_id,omitempty"`
-}
-
-// Faults is a placeholder for the fault scenario of design 8.3.
-//
-// TODO(#7): replace with the scenario type of internal/fault. Until then the
-// YAML is kept verbatim (not validated) so it can be decoded later with
-// Decode, and it is merged as a single value: a camera's faults replace the
-// defaults' faults as a whole.
-type Faults struct {
-	raw []byte
-}
-
-// UnmarshalYAML implements yaml.BytesUnmarshaler.
-func (f *Faults) UnmarshalYAML(data []byte) error {
-	f.raw = bytes.Clone(data)
-	return nil
-}
-
-// MarshalYAML implements yaml.BytesMarshaler.
-func (f Faults) MarshalYAML() ([]byte, error) {
-	if len(f.raw) == 0 {
-		return []byte("{}"), nil
-	}
-	return f.raw, nil
-}
-
-// Decode decodes the raw fault scenario into v (intended for internal/fault).
-func (f Faults) Decode(v any) error {
-	if len(f.raw) == 0 {
-		return nil
-	}
-	return yaml.UnmarshalWithOptions(f.raw, v, yaml.DisallowUnknownField())
 }

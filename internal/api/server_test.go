@@ -549,11 +549,8 @@ func TestConfigExport(t *testing.T) {
 	if got["lobby"].Source != "alt" {
 		t.Errorf("lobby source = %q", got["lobby"].Source)
 	}
-	var f struct {
-		Steps []map[string]any `yaml:"steps"`
-	}
-	if err := got["gate-04"].Faults.Decode(&f); err != nil || len(f.Steps) != 1 {
-		t.Errorf("gate-04 faults = %+v, %v\n%s", f, err, r.body)
+	if f := got["gate-04"].Faults; len(f.Steps) != 1 {
+		t.Errorf("gate-04 faults = %+v\n%s", f, r.body)
 	}
 	// The rest of the configuration is kept.
 	if cfg.Network != orig.Network || cfg.Defaults.Source == nil || *cfg.Defaults.Source != "default" ||
