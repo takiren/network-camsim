@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -264,9 +265,13 @@ func TestProtect(t *testing.T) {
 		resp.Body.Close()
 		return result{resp.StatusCode, resp.Header}
 	}
-	newProtected := func(t *testing.T, dev *testDevice) string {
+	newProtected := func(t *testing.T, dev *testDevice, hooks ...onvif.Hooks) string {
 		t.Helper()
-		h := onvif.NewHandler(dev, onvif.Options{})
+		var o onvif.Options
+		if len(hooks) > 0 {
+			o.Hooks = hooks[0]
+		}
+		h := onvif.NewHandler(dev, o)
 		srv := httptest.NewServer(h.Protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte("ok"))
 		})))
@@ -304,6 +309,33 @@ func TestProtect(t *testing.T) {
 		url := newProtected(t, &testDevice{noAuth: true})
 		if r := get(t, url, ""); r.StatusCode != http.StatusOK {
 			t.Errorf("status %d", r.StatusCode)
+		}
+	})
+
+	t.Run("ProtectFailAuth", func(t *testing.T) {
+		var fail atomic.Bool
+		fail.Store(true)
+		hooks := onvif.Hooks{ProtectFailAuth: fail.Load}
+		url := newProtected(t, &testDevice{cred: onvif.Credentials{Username: "admin", Password: "pw"}}, hooks)
+		first := get(t, url, "")
+		challenge := first.Header.Get("WWW-Authenticate")
+		if first.StatusCode != http.StatusUnauthorized || !strings.HasPrefix(challenge, "Digest ") {
+			t.Fatalf("no credentials: status %d, WWW-Authenticate %q", first.StatusCode, challenge)
+		}
+		ok := digestAuthorizationMethod(http.MethodGet, challenge, "camsim", "pw", "/snapshot.jpg")
+		if r := get(t, url, ok); r.StatusCode != http.StatusUnauthorized || r.Header.Get("WWW-Authenticate") == "" {
+			t.Errorf("valid digest under auth_fail: status %d", r.StatusCode)
+		}
+		fail.Store(false)
+		if r := get(t, url, ok); r.StatusCode != http.StatusOK {
+			t.Errorf("valid digest after auth_fail: status %d", r.StatusCode)
+		}
+
+		// Authentication disabled: rejected all the same.
+		fail.Store(true)
+		open := newProtected(t, &testDevice{noAuth: true}, hooks)
+		if r := get(t, open, ""); r.StatusCode != http.StatusUnauthorized {
+			t.Errorf("auth none under auth_fail: status %d", r.StatusCode)
 		}
 	})
 }

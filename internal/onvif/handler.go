@@ -59,6 +59,11 @@ type Hooks struct {
 	// GetSystemDateAndTime and, consistently, the clock used to validate
 	// UsernameToken Created, like a camera whose clock is wrong.
 	ClockOffset func() time.Duration
+	// ProtectFailAuth, if it returns true, makes the handlers returned by
+	// Protect reject every request as if the credentials were wrong, even
+	// when they are correct or authentication is disabled. SOAP actions use
+	// Injection.FailAuth instead.
+	ProtectFailAuth func() bool
 }
 
 // Options configures a Handler.
@@ -379,11 +384,16 @@ func lookupAction(ns, local, path string) (Service, *actionDef) {
 //
 // Failures get HTTP 401 with a WWW-Authenticate Digest challenge
 // (stale=true when only the server nonce expired). Basic is not offered,
-// like RTSP (docs/design.md 9.2). Hooks are not applied.
+// like RTSP (docs/design.md 9.2). Of the hooks, only ProtectFailAuth is
+// applied.
 func (h *Handler) Protect(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		res := authOK
-		if cred, enabled := h.dev.Credentials(); enabled {
+		cred, enabled := h.dev.Credentials()
+		switch {
+		case h.hooks.ProtectFailAuth != nil && h.hooks.ProtectFailAuth():
+			res = forcedFailure(r, nil)
+		case enabled:
 			res = h.auth.authenticate(r, nil, cred, h.now())
 		}
 		switch res {
