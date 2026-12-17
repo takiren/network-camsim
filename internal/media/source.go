@@ -151,9 +151,10 @@ func (s *Source) run(t Ticker) {
 		}
 		src := aus[n%int64(len(aus))]
 		au := AccessUnit{
-			NALUs: src.nalus,
-			PTS:   n * ClockRate / int64(s.fps),
-			IDR:   src.idr,
+			NALUs:   src.nalus,
+			PTS:     n * ClockRate / int64(s.fps),
+			IDR:     src.idr,
+			Emitted: time.Now(),
 		}
 		n++
 		s.fanOut(au)

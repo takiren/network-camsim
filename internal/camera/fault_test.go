@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
 	"github.com/pion/rtp"
 
+	"github.com/takiren/network-camsim/internal/config"
 	"github.com/takiren/network-camsim/internal/fault"
 	"github.com/takiren/network-camsim/internal/fault/fakeclock"
 	"github.com/takiren/network-camsim/internal/media"
@@ -300,6 +302,121 @@ func TestFaultOfflineBlackhole(t *testing.T) {
 	})
 }
 
+// TestFaultBlackholeReleasesConnections: clients that give up do not leave
+// connections behind for as long as the fault lasts.
+func TestFaultBlackholeReleasesConnections(t *testing.T) {
+	r := newFaultRig(t, fault.Scenario{})
+	r.inject(t, fault.Set{Offline: &fault.Offline{Mode: fault.OfflineBlackhole}}, 0)
+	rtspRes, httpRes := r.heldRequests(t)
+	// Clients that went away: the server has received their FIN, but they
+	// can still observe when it closes its end.
+	const n = 20
+	gone := make([]net.Conn, n)
+	for i := range gone {
+		conn, err := net.Dial("tcp", r.rtsp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		fmt.Fprintf(conn, "DESCRIBE rtsp://%s/cam/stream1 RTSP/1.0\r\nCSeq: 1\r\n\r\n", r.rtsp)
+		if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		gone[i] = conn
+	}
+	// The fake clock has one waiter per held RTSP request.
+	r.clock.BlockUntilWaiters(n + 1)
+	r.clock.Advance(maxHold)
+	if s := <-rtspRes; s != "" {
+		t.Errorf("RTSP after %v = %q, want no answer", maxHold, s)
+	}
+	for _, conn := range gone {
+		_ = conn.SetReadDeadline(time.Now().Add(timeout))
+		if n, err := conn.Read(make([]byte, 1)); n != 0 || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("connection not closed by the server: read %d, %v", n, err)
+		}
+	}
+	if a := r.cam.Info().Faults; len(a) != 1 {
+		t.Errorf("faults = %+v, want the blackhole still active", a)
+	}
+	// A live HTTP client is held for as long as it waits.
+	select {
+	case s := <-httpRes:
+		t.Errorf("HTTP = %q, want it still held", s)
+	default:
+	}
+}
+
+// fastPlay plays a 300 fps camera on the system clock, where a second of
+// backlog easily exceeds the write queue of a session (256 packets), and returns
+// the camera and the received packets.
+func fastPlay(t *testing.T) (*Camera, chan *rtp.Packet) {
+	t.Helper()
+	specs, err := LoadSources(map[string]config.Source{"a": {File: fixture, FPS: 300}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := NewPathStrategy(PathOptions{Address: "127.0.0.1:0", Logger: quiet()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(specs, ps, WithLogger(quiet()))
+	t.Cleanup(m.Close)
+	c, err := m.Add(cam("cam", "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := tryPlay(t, "rtsp://"+ps.Addr().String()+"/cam/stream1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.next(t)
+	return c, p.packets
+}
+
+// checkSequence receives packets for d and fails on any gap in the sequence
+// numbers. It returns the number of packets and the largest step between
+// the timestamps of consecutive packets.
+func checkSequence(t *testing.T, packets <-chan *rtp.Packet, d time.Duration) (n int, jump time.Duration) {
+	t.Helper()
+	var last *rtp.Packet
+	end := time.After(d)
+	for {
+		select {
+		case pkt := <-packets:
+			if last != nil {
+				if pkt.SequenceNumber != last.SequenceNumber+1 {
+					t.Fatalf("sequence %d follows %d after %d packets", pkt.SequenceNumber, last.SequenceNumber, n)
+				}
+				jump = max(jump, time.Duration(pkt.Timestamp-last.Timestamp)*time.Second/media.ClockRate)
+			}
+			last = pkt
+			n++
+		case <-end:
+			return n, jump
+		}
+	}
+}
+
+// TestFaultDelayEnds: when a delay expires, the client skips ahead without
+// losing packets.
+func TestFaultDelayEnds(t *testing.T) {
+	c, packets := fastPlay(t)
+	if err := c.InjectFault(fault.Injection{
+		Set: fault.Set{Delay: &fault.Delay{Base: fault.Duration(2 * time.Second)}},
+		For: fault.Duration(2500 * time.Millisecond),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	n, jump := checkSequence(t, packets, 4*time.Second)
+	if n < 300 {
+		t.Errorf("received %d packets, want the stream to resume", n)
+	}
+	if jump < time.Second {
+		t.Errorf("largest timestamp step %v, want the backlog of about 2s skipped", jump)
+	}
+}
+
 func TestFaultDisconnect(t *testing.T) {
 	r := newFaultRig(t, fault.Scenario{})
 	p := r.play(t)
@@ -565,40 +682,71 @@ func TestFaultHookTSJump(t *testing.T) {
 
 func TestFaultHookDelay(t *testing.T) {
 	r := newHookRig()
-	r.set(t, fault.Set{Delay: &fault.Delay{Base: fault.Duration(time.Second)}})
-	send := func(ctx context.Context, pts int64) chan struct{} {
-		done := make(chan struct{})
+	delay := func(base time.Duration) fault.Set {
+		return fault.Set{Delay: &fault.Delay{Base: fault.Duration(base)}}
+	}
+	// send passes an access unit emitted at the given time; the channel
+	// delivers whether it was sent.
+	start := r.clock.Now()
+	send := func(ctx context.Context, emitted time.Duration, idr bool) chan bool {
+		done := make(chan bool, 1)
 		go func() {
-			defer close(done)
-			r.h.AccessUnit(ctx, &media.AccessUnit{PTS: pts, IDR: true})
-			r.h.Packets(ctx, []*rtp.Packet{{}})
+			ok := r.h.AccessUnit(ctx, &media.AccessUnit{Emitted: start.Add(emitted), IDR: idr})
+			if ok {
+				r.h.Packets(ctx, []*rtp.Packet{{}})
+			}
+			done <- ok
 		}()
 		return done
 	}
-	// The access unit emitted at 0 is due at 1s.
-	done := send(t.Context(), 0)
+	expect := func(what string, done chan bool, want bool) {
+		t.Helper()
+		if got := <-done; got != want {
+			t.Errorf("%s: sent = %v, want %v", what, got, want)
+		}
+	}
+	const ms = time.Millisecond
+
+	r.set(t, delay(time.Second))
+	// Emitted at 0, due at 1s.
+	done := send(t.Context(), 0, true)
 	r.clock.BlockUntilWaiters(1)
 	r.clock.Advance(time.Second)
-	<-done
-	// The one emitted at 0.5s is picked up at 1s and due at 1.5s: the delay
-	// does not add up.
-	done = send(t.Context(), 45000)
+	expect("first", done, true)
+	// Emitted at 0.5s, picked up at 1s and due at 1.5s: delays do not add up.
+	done = send(t.Context(), 500*ms, false)
 	r.clock.BlockUntilWaiters(1)
-	r.clock.Advance(500 * time.Millisecond)
-	<-done
-	// Emitted at 0.5s as well, hence overdue: sent at once.
-	<-send(t.Context(), 45000)
+	r.clock.Advance(500 * ms)
+	expect("second", done, true)
+	// Due at the same time, but paced.
+	done = send(t.Context(), 500*ms, false)
+	r.clock.BlockUntilWaiters(1)
+	r.clock.Advance(packetInterval)
+	expect("paced", done, true)
 
-	// Clearing the fault releases a waiting access unit, as does ctx.
-	done = send(t.Context(), 135000)
+	// The end of the fault releases a waiting access unit. Those held back
+	// behind it are skipped, up to a recent IDR.
+	done = send(t.Context(), 600*ms, false)
 	r.clock.BlockUntilWaiters(1)
-	r.st.Clear()
-	<-done
-	r.set(t, fault.Set{Delay: &fault.Delay{Base: fault.Duration(time.Hour)}})
+	r.set(t, fault.Set{})
+	expect("released", done, true)
+	r.clock.Advance(500 * ms) // now 2s
+	expect("stale", send(t.Context(), 700*ms, false), false)
+	expect("stale IDR", send(t.Context(), 800*ms, true), false)
+	expect("recent, not an IDR", send(t.Context(), 1900*ms, false), false)
+	expect("recent IDR", send(t.Context(), 1950*ms, true), true)
+	r.clock.Advance(10 * ms)
+	expect("live", send(t.Context(), 2000*ms, false), true)
+	// Caught up: lateness (e.g. a suspended host) is no reason to skip.
+	r.clock.Advance(time.Minute)
+	expect("late without a delay", send(t.Context(), 2100*ms, false), true)
+
+	// ctx ends the wait, too.
+	r.set(t, delay(30*time.Second))
 	ctx, cancel := context.WithCancel(t.Context())
-	done = send(ctx, 135000)
+	done = send(ctx, r.clock.Now().Sub(start), false)
 	cancel()
-	<-done
+	expect("canceled", done, true)
 }
 
 func TestFaultHookLoss(t *testing.T) {

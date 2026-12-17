@@ -277,8 +277,10 @@ func (m *Manager) acquireSource(key string) (*media.Source, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w %q", ErrUnknownSource, key)
 	}
+	// A delay fault holds access units back in the subscription. One second
+	// on top leaves room for scheduling.
 	opts := append([]media.Option{
-		media.WithSubscriberBuffer(max(media.DefaultSubscriberBuffer, spec.FPS*int(maxDelay/time.Second))),
+		media.WithSubscriberBuffer(spec.FPS * int(fault.MaxDelay/time.Second+1)),
 	}, m.srcOpts...)
 	src, err := media.NewSource(spec.Stream, spec.FPS, opts...)
 	if err != nil {

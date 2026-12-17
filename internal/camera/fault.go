@@ -28,9 +28,11 @@ import (
 // defaultTSJump is the timestamp shift of a ts_jump without offset.
 const defaultTSJump = 10 * time.Second
 
-// maxDelay is the delay fault that a session can hold back without losing
-// access units: the subscriptions of the media source are sized for it.
-const maxDelay = 30 * time.Second
+// maxHold is how long an RTSP request is held by a blackhole before its
+// connection is closed. gortsplib does not notice a client that goes away
+// while a request is being handled, so without a limit the connections of
+// clients that give up and reconnect would pile up until the fault ends.
+const maxHold = 30 * time.Second
 
 // systemClock is the default fault.Clock of the cameras.
 type systemClock struct{}
@@ -94,9 +96,10 @@ func offlineMode(p *fault.Snapshot) fault.OfflineMode {
 // admit applies the offline fault to one request. It reports whether the
 // request may be handled; if not, the connection must be closed without an
 // answer. A blackhole blocks until the fault ends (the request is then
-// handled, like one that TCP retransmitted), ctx is done or the camera is
-// removed.
-func (c *Camera) admit(ctx context.Context) bool {
+// handled, like one that TCP retransmitted), ctx is done, the camera is
+// removed or, if hold is not zero, hold has passed.
+func (c *Camera) admit(ctx context.Context, hold time.Duration) bool {
+	var expired <-chan time.Time
 	for {
 		changed := c.faults.Changed()
 		switch offlineMode(c.faults.Snapshot()) {
@@ -105,8 +108,13 @@ func (c *Camera) admit(ctx context.Context) bool {
 		case fault.OfflineRefuse:
 			return false
 		}
+		if hold > 0 && expired == nil {
+			expired = c.clock.After(hold)
+		}
 		select {
 		case <-changed:
+		case <-expired:
+			return false
 		case <-ctx.Done():
 			return false
 		case <-c.ctx.Done():
@@ -118,7 +126,7 @@ func (c *Camera) admit(ctx context.Context) bool {
 // InterceptRTSP applies the control path faults to an RTSP request, in the
 // order offline, rtsp_error, auth_fail. Strategies pass it to [rtsp.Mount].
 func (c *Camera) InterceptRTSP(ctx context.Context, method string) rtsp.RequestAction {
-	if !c.admit(ctx) {
+	if !c.admit(ctx, maxHold) {
 		return rtsp.RequestAction{Drop: true}
 	}
 	f := c.faults.Snapshot().Faults
@@ -174,7 +182,8 @@ func (c *Camera) offlineHTTP(next http.Handler) http.Handler {
 				io.Closer
 			}{io.MultiReader(bytes.NewReader(head), r.Body), r.Body}
 		}
-		if !c.admit(ctx) {
+		// No limit: r.Context ends when the client goes away.
+		if !c.admit(ctx, 0) {
 			panic(http.ErrAbortHandler) // closes the connection
 		}
 		rw := &recordingWriter{ResponseWriter: w}
@@ -229,28 +238,40 @@ type faultHook struct {
 	// to pictures the client has not seen, until an IDR arrives.
 	needIDR bool
 
-	// The delay is counted from when the source emitted an access unit, not
-	// from when this session gets to it: a delayed session is always behind.
-	// origin is the estimated time at which the source was at PTS 0.
-	ctx    context.Context // the sender origin belongs to (one per PLAY)
-	origin time.Time
-	// emitted is when the source emitted the current access unit.
+	// emitted is when the source emitted the current access unit. The delay
+	// is counted from it: a delayed session is always behind the source.
 	emitted time.Time
 	// lastDue is the due time of the previous access unit; jitter does not
 	// reorder access units.
 	lastDue time.Time
+	// behind is set once a delay was applied, until the session has caught
+	// up with the source again.
+	behind bool
+	// nextSend is the earliest time for the next access unit while behind
+	// (see packetInterval).
+	nextSend time.Time
 }
+
+const (
+	// staleAfter is how late an access unit may be, beyond what the delay
+	// fault explains, before a session that is behind skips ahead.
+	staleAfter = 500 * time.Millisecond
+	// caughtUp is the lateness at which a session is no longer behind.
+	caughtUp = 20 * time.Millisecond
+	// packetInterval paces a session that is behind. Access units that
+	// become due together would otherwise overflow the write queue of the
+	// RTSP session (256 packets).
+	packetInterval = 100 * time.Microsecond
+)
 
 func newFaultHook(s *fault.State, clock fault.Clock, seed uint64) *faultHook {
 	return &faultHook{faults: s, clock: clock, decider: fault.NewPacketDecider(seed)}
 }
 
 // AccessUnit implements rtsp.SessionHook.
-func (h *faultHook) AccessUnit(ctx context.Context, au *media.AccessUnit) bool {
+func (h *faultHook) AccessUnit(_ context.Context, au *media.AccessUnit) bool {
 	f := h.faults.Snapshot().Faults
-	h.trackSource(ctx, au.PTS, f.Delay != nil)
-
-	if f.Offline != nil || f.Freeze != nil || (f.IDROnly != nil && !au.IDR) {
+	if h.stale(au, f.Delay) || f.Offline != nil || f.Freeze != nil || (f.IDROnly != nil && !au.IDR) {
 		h.needIDR = true
 		return false
 	}
@@ -268,20 +289,25 @@ func (h *faultHook) AccessUnit(ctx context.Context, au *media.AccessUnit) bool {
 	return true
 }
 
-// trackSource updates origin and emitted for the access unit at pts.
-func (h *faultHook) trackSource(ctx context.Context, pts int64, delayed bool) {
-	now := h.clock.Now()
-	origin := now.Add(-ptsToDuration(pts))
-	// While delayed, access units are picked up late, so only an earlier
-	// origin is a better estimate. Otherwise follow the source, whose clock
-	// may have stalled (e.g. the host was suspended).
-	if !delayed || ctx != h.ctx || origin.Before(h.origin) {
-		h.origin = origin
+// stale reports whether au is so late that it must be skipped. This happens
+// when a delay ends or gets shorter: the access units held back until then
+// are dropped before packetization (so that the client sees a jump in the
+// picture but no lost packets) instead of being sent all at once.
+func (h *faultHook) stale(au *media.AccessUnit, dl *fault.Delay) bool {
+	h.emitted = au.Emitted
+	if dl != nil {
+		h.behind = true
 	}
-	if ctx != h.ctx {
-		h.ctx, h.lastDue = ctx, time.Time{}
+	if !h.behind {
+		return false
 	}
-	h.emitted = h.origin.Add(ptsToDuration(pts))
+	late := h.clock.Now().Sub(au.Emitted)
+	if dl != nil {
+		late -= dl.Base.D() + dl.Jitter.D()
+	} else if late <= caughtUp {
+		h.behind = false
+	}
+	return late > staleAfter
 }
 
 // Packets implements rtsp.SessionHook.
@@ -294,21 +320,32 @@ func (h *faultHook) Packets(ctx context.Context, pkts []*rtp.Packet) []*rtp.Pack
 		}
 	}
 	h.delay(ctx, f.Delay)
+	if h.behind {
+		h.nextSend = h.clock.Now().Add(time.Duration(len(kept)) * packetInterval)
+	}
 	return kept
 }
 
-// delay waits until the current access unit is due under dl, the delay
-// fault changes or ctx is done.
+// delay waits until the current access unit may be sent: when it is due
+// under dl and, while the session is behind, not before nextSend. It returns
+// early when the delay fault changes or ctx is done.
 func (h *faultHook) delay(ctx context.Context, dl *fault.Delay) {
-	if dl == nil {
-		h.lastDue = time.Time{}
+	if !h.behind {
 		return
 	}
-	due := h.emitted.Add(h.decider.Delay(dl))
-	if due.Before(h.lastDue) {
-		due = h.lastDue
+	due := h.nextSend
+	if dl != nil {
+		d := h.emitted.Add(h.decider.Delay(dl))
+		if d.Before(h.lastDue) {
+			d = h.lastDue
+		}
+		h.lastDue = d
+		if d.After(due) {
+			due = d
+		}
+	} else {
+		h.lastDue = time.Time{}
 	}
-	h.lastDue = due
 	wait := due.Sub(h.clock.Now())
 	if wait <= 0 {
 		return
@@ -328,12 +365,6 @@ func (h *faultHook) delay(ctx context.Context, dl *fault.Delay) {
 		case <-changed:
 		}
 	}
-}
-
-// ptsToDuration converts 90 kHz ticks to a duration.
-func ptsToDuration(pts int64) time.Duration {
-	return time.Duration(pts/media.ClockRate)*time.Second +
-		time.Duration(pts%media.ClockRate)*time.Second/media.ClockRate
 }
 
 // durationToPTS converts a duration to 90 kHz ticks.
