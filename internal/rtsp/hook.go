@@ -59,7 +59,8 @@ type RequestAction struct {
 	// effect.
 	Drop bool
 	// Status, if non-zero, answers the request with this status code
-	// instead of handling it. DESCRIBE, SETUP, PLAY and PAUSE have no
+	// instead of handling it. It must be 300 or above: the server cannot
+	// claim success for a request it did not handle, and sends 500 instead. DESCRIBE, SETUP, PLAY and PAUSE have no
 	// effect; requests gortsplib answers by itself (OPTIONS, TEARDOWN,
 	// GET_PARAMETER and SET_PARAMETER inside a session) are still handled
 	// and only their response is replaced.

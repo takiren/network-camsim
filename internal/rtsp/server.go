@@ -348,6 +348,11 @@ func (h *handler) OnRequest(conn *gortsplib.ServerConn, req *base.Request) {
 	if act == (RequestAction{}) {
 		return
 	}
+	if act.Status != 0 && act.Status < 300 {
+		// gortsplib panics on a 200 to DESCRIBE or SETUP without a stream.
+		h.log.Error("rtsp: invalid intercept status", "mount", mt.Label, "status", act.Status)
+		act.Status = int(base.StatusInternalServerError)
+	}
 	if act.Drop {
 		// Closing the socket makes writing the response fail, which ends
 		// the connection (and its sessions).

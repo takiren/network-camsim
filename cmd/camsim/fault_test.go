@@ -129,6 +129,9 @@ func TestCLIFaultUsage(t *testing.T) {
 		{"fault", "a", "--loss", "x"},
 		{"fault", "a", "--delay=-1s"},
 		{"fault", "a", "--rtsp-error", "DESCRIBE"},
+		{"fault", "a", "--rtsp-error", "SETUP=200"},
+		{"fault", "a", "--rtsp-error", "BOGUS=503"},
+		{"fault", "a", "--jitter", "2000000h"},
 		{"fault", "a", "--bogus"},
 	} {
 		// Usage errors are found before connecting (nothing listens there).

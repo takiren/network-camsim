@@ -2,6 +2,7 @@ package fault
 
 import (
 	"encoding/json"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -181,6 +182,20 @@ func TestValidate(t *testing.T) {
 		{"loss burst", (&Injection{Set: Set{Loss: &Loss{Rate: 0.1, Burst: -1}}}).Validate()},
 		{"delay negative", (&Injection{Set: Set{Delay: &Delay{Base: -sec}}}).Validate()},
 		{"rtsp status", (&Injection{Set: Set{RTSPError: &RTSPError{Status: 42}}}).Validate()},
+		{"loss burst too large", (&Injection{Set: Set{Loss: &Loss{Rate: 0.1, Burst: math.MaxInt}}}).Validate()},
+		{"delay too long", (&Injection{Set: Set{Delay: &Delay{Base: 31 * sec}}}).Validate()},
+		{"jitter too long", (&Injection{Set: Set{Delay: &Delay{Jitter: 2000000 * 3600 * sec}}}).Validate()},
+		{"delay sum too long", (&Injection{Set: Set{Delay: &Delay{Base: 20 * sec, Jitter: 11 * sec}}}).Validate()},
+		{"delay sum overflow", (&Injection{Set: Set{Delay: &Delay{Base: math.MaxInt64, Jitter: math.MaxInt64}}}).Validate()},
+		{"rtsp status 200", (&Injection{Set: Set{RTSPError: &RTSPError{Method: "SETUP", Status: 200}}}).Validate()},
+		{"rtsp status 299", (&Injection{Set: Set{RTSPError: &RTSPError{Status: 299}}}).Validate()},
+		{"rtsp status 600", (&Injection{Set: Set{RTSPError: &RTSPError{Status: 600}}}).Validate()},
+		{"rtsp method", (&Injection{Set: Set{RTSPError: &RTSPError{Method: "BOGUS", Status: 503}}}).Validate()},
+		{"ts_jump too large", (&Injection{Set: Set{TSJump: &TSJump{Offset: math.MaxInt64}}}).Validate()},
+		{"clock_skew too small", (&Injection{Set: Set{ClockSkew: &ClockSkew{Offset: math.MinInt64}}}).Validate()},
+		{"onvif_delay too long", (&Injection{Set: Set{ONVIFDelay: &ONVIFDelay{Delay: math.MaxInt64}}}).Validate()},
+		{"for too long", (&Injection{Set: Set{Freeze: &Freeze{}}, For: math.MaxInt64}).Validate()},
+		{"step end overflow", (&Scenario{Steps: []Step{{After: math.MaxInt64, Set: Set{Freeze: &Freeze{}}, For: math.MaxInt64}}}).Validate()},
 		{"onvif delay", (&Injection{Set: Set{ONVIFDelay: &ONVIFDelay{Delay: -sec}}}).Validate()},
 		{"empty injection", (&Injection{}).Validate()},
 		{"negative for", (&Injection{Set: Set{Freeze: &Freeze{}}, For: -sec}).Validate()},
@@ -197,6 +212,8 @@ func TestValidate(t *testing.T) {
 	}
 	good := []error{
 		(&Injection{Set: fullSet()}).Validate(),
+		(&Injection{Set: Set{Delay: &Delay{Base: 15 * sec, Jitter: 15 * sec}}}).Validate(),
+		(&Injection{Set: Set{RTSPError: &RTSPError{Method: "describe", Status: 301}}}).Validate(),
 		(&Scenario{Steps: []Step{{After: sec, Set: Set{Freeze: &Freeze{}}}}}).Validate(),
 		(&Scenario{Loop: true, Steps: []Step{{Set: Set{Freeze: &Freeze{}}, For: 2 * sec}, {After: sec, Set: Set{Disconnect: &Disconnect{}}}}}).Validate(),
 	}
@@ -219,7 +236,7 @@ func TestParseRTSPError(t *testing.T) {
 	if err != nil || e.Method != "" || !e.Matches("PLAY") {
 		t.Fatalf("got %+v, %v", e, err)
 	}
-	for _, s := range []string{"DESCRIBE=", "DESCRIBE=abc", "DESCRIBE=5", "=99999"} {
+	for _, s := range []string{"DESCRIBE=", "DESCRIBE=abc", "DESCRIBE=5", "=99999", "SETUP=200", "BOGUS=503"} {
 		if _, err := ParseRTSPError(s); err == nil {
 			t.Errorf("%q: want error", s)
 		}

@@ -129,6 +129,25 @@ func TestInterceptStatus(t *testing.T) {
 	}
 }
 
+// TestInterceptSuccessStatus: gortsplib panics on a 200 without a stream, so
+// success statuses are sent as 500.
+func TestInterceptSuccessStatus(t *testing.T) {
+	src := newTestSource(t)
+	s := newTestServer(t, Config{UDPRTPAddress: "-"})
+	var rec interceptRecorder
+	for _, method := range []string{"DESCRIBE", "SETUP", "PLAY"} {
+		for _, status := range []int{100, 200, 250} {
+			path := fmt.Sprintf("/%s%d/stream1", method, status)
+			if err := s.AddMount(Mount{Path: path, Source: src, Intercept: rec.intercept(RequestAction{Status: status}, method)}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := play(t, streamURL(s, path, ""), gortsplib.ProtocolTCP); statusCode(err) != base.StatusInternalServerError {
+				t.Errorf("%s=%d: play error = %v, want 500", method, status, err)
+			}
+		}
+	}
+}
+
 func contains(list []string, s string) bool {
 	for _, v := range list {
 		if v == s {

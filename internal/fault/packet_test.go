@@ -107,3 +107,13 @@ func TestDelay(t *testing.T) {
 		}
 	}
 }
+
+// TestDelayHugeJitter: values Validate rejects must not panic either.
+func TestDelayHugeJitter(t *testing.T) {
+	d := NewPacketDecider(1)
+	for range 100 {
+		if v := d.Delay(&Delay{Jitter: math.MaxInt64}); v < 0 || v > MaxDelay {
+			t.Fatalf("delay = %v", v)
+		}
+	}
+}
