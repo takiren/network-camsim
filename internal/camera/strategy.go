@@ -20,8 +20,7 @@ type Strategy interface {
 	// Clients may reach the camera's RTSP and HTTP services before Attach
 	// returns, that is while the camera is still StateStarting and before
 	// Camera.Endpoint reports anything. Whatever those services consult on
-	// the Camera (configuration, source, snapshot, and later the fault
-	// state of #12) must therefore be set up before Attach is called, and
+	// the Camera (configuration, source, snapshot, fault state) must therefore be set up before Attach is called, and
 	// Strategies must build the endpoint from their own data rather than
 	// from Camera.Endpoint.
 	Attach(cam *Camera) (Attachment, error)
@@ -36,6 +35,9 @@ type Attachment interface {
 	Endpoint() Endpoint
 	// Sessions returns the number of RTSP sessions of the camera.
 	Sessions() int
+	// DropSessions closes the RTSP sessions of the camera without TEARDOWN.
+	// The camera keeps accepting new ones.
+	DropSessions()
 	// Detach stops serving the camera and closes all of its sessions. When
 	// it returns, nothing uses the camera's media source anymore.
 	Detach()
@@ -195,6 +197,7 @@ func (p *PathStrategy) Attach(cam *Camera) (Attachment, error) {
 		Auth:           cam.Config().Auth,
 		Source:         cam.Source(),
 		NewSessionHook: cam.NewSessionHook,
+		Intercept:      cam.InterceptRTSP,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("camera %q: %w", cam.Name(), err)
@@ -233,6 +236,7 @@ type pathAttachment struct {
 
 func (a *pathAttachment) Endpoint() Endpoint { return a.ep }
 func (a *pathAttachment) Sessions() int      { return a.srv.Sessions(a.ep.RTSPPath) }
+func (a *pathAttachment) DropSessions()      { a.srv.DropSessions(a.ep.RTSPPath) }
 
 func (a *pathAttachment) Detach() {
 	if a.http != nil {

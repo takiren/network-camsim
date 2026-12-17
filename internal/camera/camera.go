@@ -29,14 +29,22 @@
 // "/<name>/snapshot.jpg" to the camera; ip mode serves "/onvif/..." and
 // "/snapshot.jpg" on the camera's own address. Authentication uses the
 // camera's resolved credentials, like RTSP.
+//
+// # Faults
+//
+// Each camera has a fault state (internal/fault) that combines the scenario
+// of its configuration, started when the camera is added, with the faults
+// injected at run time. See fault.go for where it takes effect.
 package camera
 
 import (
+	"context"
 	"sync"
+	"time"
 
 	"github.com/takiren/network-camsim/internal/config"
+	"github.com/takiren/network-camsim/internal/fault"
 	"github.com/takiren/network-camsim/internal/media"
-	"github.com/takiren/network-camsim/internal/rtsp"
 )
 
 // State is the lifecycle state of a camera.
@@ -59,6 +67,12 @@ type Camera struct {
 	cfg      config.ResolvedCamera
 	source   *media.Source
 	snapshot []byte
+
+	faults *fault.State
+	clock  fault.Clock
+	ctx    context.Context // canceled when the camera is removed
+	cancel context.CancelFunc
+	wg     sync.WaitGroup // fault goroutines
 
 	mu    sync.RWMutex
 	state State
@@ -107,11 +121,6 @@ func (c *Camera) Sessions() int {
 	return att.Sessions()
 }
 
-// NewSessionHook returns the hook applied to a new RTSP session of the
-// camera, or nil for none. Strategies pass it to [rtsp.Mount]. It is the
-// attachment point for fault injection (#12); for now it returns nil.
-func (c *Camera) NewSessionHook(rtsp.SessionInfo) rtsp.SessionHook { return nil }
-
 // Info is a snapshot of a camera for status output and the Control API.
 type Info struct {
 	Name     string
@@ -120,17 +129,26 @@ type Info struct {
 	Endpoint Endpoint
 	Sessions int
 	Config   config.ResolvedCamera
+	// Faults are the faults in effect, with their remaining time.
+	Faults []fault.Active
+	// Scenario is the fault schedule, which started at ScenarioStart.
+	Scenario      fault.Scenario
+	ScenarioStart time.Time
 }
 
 // Info returns a snapshot of the camera.
 func (c *Camera) Info() Info {
+	sc, start := c.faults.Scenario()
 	return Info{
-		Name:     c.cfg.Name,
-		State:    c.State(),
-		Source:   c.cfg.Source,
-		Endpoint: c.Endpoint(),
-		Sessions: c.Sessions(),
-		Config:   c.cfg,
+		Name:          c.cfg.Name,
+		State:         c.State(),
+		Source:        c.cfg.Source,
+		Endpoint:      c.Endpoint(),
+		Sessions:      c.Sessions(),
+		Config:        c.cfg,
+		Faults:        c.faults.Active(),
+		Scenario:      sc,
+		ScenarioStart: start,
 	}
 }
 

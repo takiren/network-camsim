@@ -81,7 +81,8 @@ func loadSnapshot(path string, required bool) ([]byte, error) {
 //
 // Every other path gets 404. The URLs advertised in ONVIF responses are
 // built from ep (see Endpoint.HTTPURL and Endpoint.RTSPURL). Authentication
-// uses the camera's resolved credentials, the same as RTSP.
+// uses the camera's resolved credentials, the same as RTSP. The camera's
+// faults are applied to every request.
 func newHTTPHandler(cam *Camera, ep Endpoint, o HTTPOptions) http.Handler {
 	info := cam.Source().Stream().Info()
 	dev := &onvifDevice{
@@ -95,14 +96,14 @@ func newHTTPHandler(cam *Camera, ep Endpoint, o HTTPOptions) http.Handler {
 			H264Profile: info.ProfileName(),
 		},
 	}
-	oh := onvif.NewHandler(dev, onvif.Options{TimeTolerance: o.AuthTimeTolerance})
+	oh := onvif.NewHandler(dev, onvif.Options{TimeTolerance: o.AuthTimeTolerance, Hooks: cam.onvifHooks()})
 	mux := http.NewServeMux()
 	mux.Handle(ep.ONVIFPath+deviceServicePath, oh)
 	mux.Handle(ep.ONVIFPath+mediaServicePath, oh)
 	if snap := cam.Snapshot(); snap != nil && ep.SnapshotPath != "" {
 		mux.Handle(ep.SnapshotPath, oh.Protect(snapshotHandler(snap)))
 	}
-	return mux
+	return cam.offlineHTTP(mux)
 }
 
 // snapshotHandler serves a JPEG to GET and HEAD.

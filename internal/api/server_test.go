@@ -353,6 +353,7 @@ func (a *fakeAttachment) Endpoint() camera.Endpoint {
 	return camera.Endpoint{Host: "fake", RTSPPort: 554, RTSPPath: "/" + a.name + "/stream1"}
 }
 func (a *fakeAttachment) Sessions() int { return 0 }
+func (a *fakeAttachment) DropSessions() {}
 func (a *fakeAttachment) Detach() {
 	a.f.mu.Lock()
 	defer a.f.mu.Unlock()
@@ -410,6 +411,7 @@ type staticAttachment camera.Endpoint
 
 func (a staticAttachment) Endpoint() camera.Endpoint { return camera.Endpoint(a) }
 func (a staticAttachment) Sessions() int             { return 0 }
+func (a staticAttachment) DropSessions()             {}
 func (a staticAttachment) Detach()                   {}
 
 func TestIPMode(t *testing.T) {
