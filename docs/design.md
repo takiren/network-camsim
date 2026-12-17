@@ -211,27 +211,53 @@ ONVIF は制御と検出のための規格で、映像そのものは RTSP/RTP �
 
 | フォールト | 内容 |
 |---|---|
-| `offline` | RTSP と ONVIF が応答しなくなる。`mode: refuse` (接続を拒否) と `mode: blackhole` (接続は受けるが応答しない) |
+| `offline` | RTSP と ONVIF が応答しなくなる。`mode: refuse` (既定。既存のセッションを切断し、以後の接続は最初のリクエストに応答せずに切断する) と `mode: blackhole` (接続は受けるが応答しない。既存のセッションは残るが映像は止まる)。スナップショットにも効く |
 | `disconnect` | 既存のセッションを TEARDOWN せずに一度だけ切断する (再接続は受け付ける) |
 | `freeze` | セッションは維持したまま RTP の送信を止める (RTCP は継続) |
 | `loss` | RTP パケットを確率的に捨てる。`rate`、`burst` (連続して捨てる長さ) |
-| `jitter` / `delay` | 送信を遅らせる。`delay` と `jitter` の幅 |
+| `jitter` / `delay` | 送信を遅らせる。`delay` と `jitter` の幅。順序は入れ替えない。`base + jitter` は 30 秒まで |
 | `idr_only` | IDR だけを送って実質的に低 fps にする。fps を任意の値に下げる機能は、別の fps でエンコードしたソースへの切り替えで後から実現する |
-| `ts_jump` | RTP タイムスタンプを不連続にする |
+| `ts_jump` | RTP タイムスタンプを不連続にする。`offset` (既定 10 秒) の分だけずらし、解除すると元に戻る |
 | `rtsp_error` | 指定したメソッドに指定したステータス (例: DESCRIBE に 503) を返す |
-| `auth_fail` | 正しい認証情報でも認証失敗として扱う。RTSP は 401。ONVIF は失敗した方式に応じた応答 (HTTP Digest または資格情報なしなら 401 + `WWW-Authenticate`、WS-Security なら 400 + `ter:NotAuthorized`)。PRE_AUTH アクションには効かない |
+| `auth_fail` | 正しい認証情報でも認証失敗として扱う。RTSP は 401。ONVIF は失敗した方式に応じた応答 (HTTP Digest または資格情報なしなら 401 + `WWW-Authenticate`、WS-Security なら 400 + `ter:NotAuthorized`)。PRE_AUTH アクションには効かない。スナップショットは 401 |
 | `onvif_error` / `onvif_delay` | ONVIF の応答を Fault にする、または遅らせる (アクション単位で指定可) |
 | `clock_skew` | `GetSystemDateAndTime` の時刻をずらす (WS-Security の時刻ずれ検証のテスト用) |
+
+パラメータは次のとおり。API の body と設定ファイルで共通で、書かれていないものは既定値になる。時間は `500ms` や `1h30m` の形式の文字列で書く。
+
+| フォールト | パラメータ |
+|---|---|
+| `offline` | `mode`: `refuse` (既定) / `blackhole` |
+| `disconnect` / `freeze` / `idr_only` / `auth_fail` | なし (`{}`) |
+| `loss` | `rate`: 捨てる割合 (0〜1, 必須)。`burst`: 1 回に連続して捨てるパケット数 (既定 1) |
+| `delay` | `base`: 遅延。`jitter`: 前後のゆらぎ幅。合計で 30 秒まで |
+| `ts_jump` | `offset`: ずらす時間 (負も可。既定 10 秒) |
+| `rtsp_error` | `status`: 300〜599 (必須)。`method`: RTSP のメソッド名 (省略時は全メソッド。未知の名前はエラー) |
+| `onvif_error` | `actions`: 対象のアクション名のリスト (省略時は全アクション)。`reason`: Fault の理由の文字列 |
+| `onvif_delay` | `delay`: 遅らせる時間 (必須)。`actions`: `onvif_error` と同じ |
+| `clock_skew` | `offset`: ずらす時間 (負も可, 必須) |
+
+- `actions` の名前は検証しない。camsim が対応していないアクションにもフォールトは効くので、未知の名前にも意味があるため
+- `after`、`for` と上記の時間は 100 年までに制限する (時刻の計算のオーバーフローを防ぐため)
 
 ### 8.2 注入する箇所
 
 - 映像経路: ソース → [カメラ単位: freeze / idr_only / ts_jump] → [セッション単位: loss / delay] → 送信
 - 制御経路: RTSP と ONVIF のハンドラの入口に、フォールトをチェックするミドルウェアを置く
+- `offline`、`freeze`、`idr_only` で映像を止めたり間引いたりした後は、次の IDR から再開する
+- `delay` が終わるか短くなったときは、溜まっていた映像をまとめて送らずに読み飛ばし、次の IDR から再開する。クライアントからは映像とタイムスタンプが先へ飛んで見えるが、シーケンス番号は途切れない (パケットロスにはならない)。遅延中に送信時刻が重なった映像は、RTSP の送信キューが溢れないように間隔を空けて送る
+- `blackhole` の間、RTSP のリクエストは最長 30 秒保持し、過ぎたら応答せずに切断する。応答を待っている間はクライアントの切断を検知できないため、上限がないと、再接続を繰り返すクライアントの接続が溜まり続ける。HTTP (ONVIF とスナップショット) は切断を検知できるので、クライアントが待つ限り保持する。再生中の既存のセッションも、クライアントがキープアライブ (`GET_PARAMETER` など) を送ると、そのリクエストが同じように保持され、30 秒後に接続が切れる
+- `refuse` は TCP の接続自体は受け付けてから切断する (`ECONNREFUSED` にはならない)。`path` モードではサーバを全カメラで共有しているためで、`ip` モードも同じ動作に揃える
+- `path` モードでは、リクエストの URL からカメラを決める。`OPTIONS *` のようにカメラを特定できないものにはフォールトが効かない
+- OPTIONS と TEARDOWN への `rtsp_error` は、処理は行ったうえで応答だけを差し替える
 - ネットワーク層 (`tc netem`) は使わない。アプリ層で注入するので、TCP interleaved でも「カメラが RTP を落とした」状況を再現できる
 
 ### 8.3 指定方法
 
 - CLI (`camsim fault`) と API で、実行時に注入または解除する。`for` で持続時間を指定でき、時間が過ぎたら自動で解除される
+- 注入は種類ごとに上書きする (別の種類のフォールトはそのまま残る)。シナリオと同じ種類を注入した場合は、注入した方が優先される
+- 解除の対象は実行時に注入したものだけで、設定ファイルのシナリオは止まらない
+- `disconnect` は一度だけの出来事なので、`status` には表示されない
 - 設定ファイルにはシナリオとして書く (`after` = 起動または追加からの経過時間)
 
 ```yaml
@@ -358,6 +384,7 @@ camsim version
 - `add NAME --count 10` で `NAME-01..10` を作る。同じ名前のカメラがすでにあれば、続きの番号から作る (例: `gate-11..20`)。`NAME` を省略した場合は `cam`
 - `add -f` は、設定ファイルの `cameras:` と同じ形式で書いたファイルからまとめて追加する
 - `remove` と `fault` はシェルのグロブ形式で対象を指定できる (例: `'gate-*'`)。マッチしたカメラ名を出力する
+- `fault` の `--offline` の値は `=` でつなぐ (`--offline=blackhole`)。`--rtsp-error` は `CODE` だけを書くと全メソッドが対象になる。`ts_jump`、`onvif_error`、`onvif_delay` と `loss` の `burst` に対応するフラグはないので、API か設定ファイルで指定する
 - 終了コード: 0 = 成功、1 = エラー、2 = 引数の誤り、3 = API に接続できない
 
 `status` の出力イメージ:
@@ -374,13 +401,15 @@ gate-01   172.30.1.2   rtsp://172.30.1.2/stream1  http://172.30.1.2/onvif/device
 
 `status NAME` を指定すると、そのカメラの詳細 (実際に効いている設定、セッション一覧、送信統計、フォールトのスケジュール) を表示する。
 
+フォールトが効いているカメラは `STATE` が `faulted` になり、`running` の台数には含めない。
+
 ## 12. Control API
 
 REST + JSON。認証はない (開発用ツールなので、外部には公開しない前提)。
 
 - `api.listen` の既定値は `127.0.0.1:9000`。compose では設定で `0.0.0.0:9000` を明示する
 - **API は認証なしで、カメラのパスワードも返す** (`status NAME` と `config export`)。信頼できないネットワークに公開しないこと
-- POST の body は `Content-Type: application/json` または `application/yaml` に限る (それ以外は 415)。ブラウザから preflight なしで送れる形式を拒否し、CSRF を防ぐ
+- POST と PUT の body は `Content-Type: application/json` または `application/yaml` に限る (それ以外は 415)。ブラウザから preflight なしで送れる形式を拒否し、CSRF を防ぐ
 
 | メソッド | パス | 内容 |
 |---|---|---|
@@ -390,10 +419,14 @@ REST + JSON。認証はない (開発用ツールなので、外部には公開�
 | GET | `/api/v1/cameras/{name}` | 詳細 |
 | DELETE | `/api/v1/cameras/{name}` | 削除 |
 | DELETE | `/api/v1/cameras?match=<glob>` | まとめて削除 |
-| PUT | `/api/v1/cameras/{name}/fault` | フォールトの注入 |
-| DELETE | `/api/v1/cameras/{name}/fault` | フォールトの解除 |
+| PUT | `/api/v1/cameras/{name}/fault` | フォールトの注入。body は `faults.steps` の要素から `after` を除いたもの (例: `{"loss": {"rate": 0.05}, "for": "30s"}`) |
+| DELETE | `/api/v1/cameras/{name}/fault` | 実行時に注入したフォールトの解除 |
 | GET | `/api/v1/config` | 現在の状態を設定ファイルの形式で返す |
 
+- カメラの `state` は `running` などのライフサイクルの状態。ただし、稼働中でフォールトが効いているカメラは `"faulted"` になる。`/api/v1/status` の `summary` では `running` に数えず、`faulted` に数える
+- カメラの情報には `faults` (効いているフォールトの種類、パラメータ、由来、残り時間) を含める。詳細にはシナリオ (`scenario`) も含める。PUT / DELETE の応答は、そのカメラの情報
+- グロブによる `fault` の対象指定は、CLI がカメラ一覧を取得して展開する
+- `GET /api/v1/config` には設定のシナリオだけを含め、実行時に注入したフォールトは含めない
 - compose では API は camsim コンテナ自身の IP (`172.30.0.10:9000`) で listen する (`api.listen: 0.0.0.0:9000`)。ホストからは、OrbStack や Linux なら直接、Docker Desktop なら `127.0.0.1:9000` を公開して叩く
 - コンテナ内からなら `docker compose exec camsim camsim status` でも使える
 

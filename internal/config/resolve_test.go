@@ -7,11 +7,13 @@ import (
 	"testing"
 
 	"github.com/goccy/go-yaml"
+
+	"github.com/takiren/network-camsim/internal/fault"
 )
 
 func TestMergeSettings(t *testing.T) {
-	faultsA := &Faults{raw: []byte("loop: true\n")}
-	faultsB := &Faults{raw: []byte("steps: []\n")}
+	faultsA := &fault.Scenario{Steps: []fault.Step{{Set: fault.Set{Freeze: &fault.Freeze{}}}}}
+	faultsB := &fault.Scenario{}
 	tests := []struct {
 		name     string
 		def, cam CameraSettings
@@ -249,17 +251,6 @@ func TestAuthSpecMarshalRoundTrip(t *testing.T) {
 				t.Errorf("round trip = %+v, want %+v", back, tt.in)
 			}
 		})
-	}
-}
-
-func TestFaultsDecodeEmpty(t *testing.T) {
-	var f Faults
-	v := map[string]any{"keep": 1}
-	if err := f.Decode(&v); err != nil {
-		t.Fatal(err)
-	}
-	if v["keep"] != 1 {
-		t.Errorf("Decode on empty Faults modified the target: %v", v)
 	}
 }
 

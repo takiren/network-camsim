@@ -36,7 +36,7 @@ const (
 
 // newHTTPTestManager returns a manager whose path strategy also serves
 // ONVIF/HTTP on a random port. Source "a" has a snapshot, "nosnap" has none.
-func newHTTPTestManager(t *testing.T, advertise string) (*Manager, *PathStrategy) {
+func newHTTPTestManager(t *testing.T, advertise string, opts ...Option) (*Manager, *PathStrategy) {
 	t.Helper()
 	specs, err := LoadSources(map[string]config.Source{
 		"a": {File: fixture, FPS: 15, Snapshot: snapshotFixture},
@@ -55,13 +55,13 @@ func newHTTPTestManager(t *testing.T, advertise string) (*Manager, *PathStrategy
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := NewManager(specs, ps, WithLogger(quiet()))
+	m := NewManager(specs, ps, append(opts, WithLogger(quiet()))...)
 	t.Cleanup(m.Close)
 	return m, ps
 }
 
-func authCam(name, source string) config.ResolvedCamera {
-	c := cam(name, source)
+func authCam(name string) config.ResolvedCamera {
+	c := cam(name, "a")
 	c.Auth = config.Auth{Enabled: true, User: "admin", Password: "pw"}
 	c.Device = config.Device{Manufacturer: "Acme", Model: "M1", Firmware: "1.2", Serial: "SN", HardwareID: "HW"}
 	return c
@@ -147,17 +147,17 @@ func element(t *testing.T, doc, name string) string {
 }
 
 // digestGET computes an HTTP Digest Authorization for a GET of uri.
-func digestGET(challenge, user, pass, uri string) string {
+func digestGET(challenge, pass, uri string) string {
 	params := map[string]string{}
 	for _, m := range regexp.MustCompile(`(\w+)="([^"]*)"`).FindAllStringSubmatch(challenge, -1) {
 		params[m[1]] = m[2]
 	}
 	h := func(s string) string { x := md5.Sum([]byte(s)); return hex.EncodeToString(x[:]) }
-	ha1 := h(user + ":" + params["realm"] + ":" + pass)
+	ha1 := h("admin:" + params["realm"] + ":" + pass)
 	ha2 := h("GET:" + uri)
 	const nc, cnonce = "00000001", "abcdef01"
 	resp := h(strings.Join([]string{ha1, params["nonce"], nc, cnonce, "auth", ha2}, ":"))
-	return `Digest username="` + user + `", realm="` + params["realm"] + `", nonce="` + params["nonce"] +
+	return `Digest username="admin", realm="` + params["realm"] + `", nonce="` + params["nonce"] +
 		`", uri="` + uri + `", qop=auth, nc=` + nc + `, cnonce="` + cnonce + `", response="` + resp + `", algorithm=MD5`
 }
 
@@ -165,7 +165,7 @@ func digestGET(challenge, user, pass, uri string) string {
 // with ONVIF GetStreamUri is played and RTP is received.
 func TestONVIFStreamURIToRTP(t *testing.T) {
 	m, ps := newHTTPTestManager(t, "")
-	c, err := m.Add(authCam("entrance", "a"))
+	c, err := m.Add(authCam("entrance"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +307,7 @@ func checkURLs(t *testing.T, mediaURL, host, wantXAddr, wantStream, wantSnap str
 
 func TestSnapshot(t *testing.T) {
 	m, ps := newHTTPTestManager(t, "")
-	if _, err := m.Add(authCam("entrance", "a")); err != nil {
+	if _, err := m.Add(authCam("entrance")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.Add(cam("open", "a")); err != nil {
@@ -329,10 +329,10 @@ func TestSnapshot(t *testing.T) {
 	if r.status != http.StatusUnauthorized || !strings.HasPrefix(challenge, "Digest ") {
 		t.Fatalf("no credentials: status %d, challenge %q", r.status, challenge)
 	}
-	if r := httpGet(t, http.MethodGet, httpBase+"/entrance/snapshot.jpg", digestGET(challenge, "admin", "wrong", "/entrance/snapshot.jpg")); r.status != http.StatusUnauthorized {
+	if r := httpGet(t, http.MethodGet, httpBase+"/entrance/snapshot.jpg", digestGET(challenge, "wrong", "/entrance/snapshot.jpg")); r.status != http.StatusUnauthorized {
 		t.Errorf("wrong password: status %d", r.status)
 	}
-	r = httpGet(t, http.MethodGet, httpBase+"/entrance/snapshot.jpg", digestGET(challenge, "admin", "pw", "/entrance/snapshot.jpg"))
+	r = httpGet(t, http.MethodGet, httpBase+"/entrance/snapshot.jpg", digestGET(challenge, "pw", "/entrance/snapshot.jpg"))
 	if r.status != http.StatusOK || r.header.Get("Content-Type") != "image/jpeg" || r.body != string(want) {
 		t.Errorf("snapshot: status %d, type %q, %d bytes", r.status, r.header.Get("Content-Type"), len(r.body))
 	}

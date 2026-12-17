@@ -19,6 +19,7 @@ import (
 
 	"github.com/takiren/network-camsim/internal/camera"
 	"github.com/takiren/network-camsim/internal/config"
+	"github.com/takiren/network-camsim/internal/fault"
 )
 
 func TestMain(m *testing.M) {
@@ -353,6 +354,7 @@ func (a *fakeAttachment) Endpoint() camera.Endpoint {
 	return camera.Endpoint{Host: "fake", RTSPPort: 554, RTSPPath: "/" + a.name + "/stream1"}
 }
 func (a *fakeAttachment) Sessions() int { return 0 }
+func (a *fakeAttachment) DropSessions() {}
 func (a *fakeAttachment) Detach() {
 	a.f.mu.Lock()
 	defer a.f.mu.Unlock()
@@ -410,6 +412,7 @@ type staticAttachment camera.Endpoint
 
 func (a staticAttachment) Endpoint() camera.Endpoint { return camera.Endpoint(a) }
 func (a staticAttachment) Sessions() int             { return 0 }
+func (a staticAttachment) DropSessions()             {}
 func (a staticAttachment) Detach()                   {}
 
 func TestIPMode(t *testing.T) {
@@ -549,11 +552,8 @@ func TestConfigExport(t *testing.T) {
 	if got["lobby"].Source != "alt" {
 		t.Errorf("lobby source = %q", got["lobby"].Source)
 	}
-	var f struct {
-		Steps []map[string]any `yaml:"steps"`
-	}
-	if err := got["gate-04"].Faults.Decode(&f); err != nil || len(f.Steps) != 1 {
-		t.Errorf("gate-04 faults = %+v, %v\n%s", f, err, r.body)
+	if f := got["gate-04"].Faults; len(f.Steps) != 1 {
+		t.Errorf("gate-04 faults = %+v\n%s", f, r.body)
 	}
 	// The rest of the configuration is kept.
 	if cfg.Network != orig.Network || cfg.Defaults.Source == nil || *cfg.Defaults.Source != "default" ||
@@ -592,10 +592,101 @@ func TestConfigExportQuotesStrings(t *testing.T) {
 	}
 }
 
-func TestFaultNotImplemented(t *testing.T) {
+func TestFault(t *testing.T) {
+	srv, mgr, _ := newTestServer(t, "")
+	const url = "/api/v1/cameras/gate-01/fault"
+
+	c := decode[Camera](t, do(t, srv, "PUT", url, `{"loss": {"rate": 0.05}, "for": "1h"}`), http.StatusOK)
+	if c.Name != "gate-01" || c.State != StateFaulted || len(c.Faults) != 1 {
+		t.Fatalf("response = %+v", c)
+	}
+	f := c.Faults[0]
+	if f.Kind != fault.KindLoss || f.Source != fault.SourceRuntime || f.Fault.Loss == nil || f.Fault.Loss.Rate != 0.05 ||
+		f.Remaining <= 0 || f.Remaining.D() > time.Hour || f.Until.IsZero() {
+		t.Errorf("fault = %+v", f)
+	}
+
+	// YAML is accepted too, and faults of other kinds are kept.
+	c = decode[Camera](t, doType(t, srv, "PUT", url, "application/yaml", "freeze:\n"), http.StatusOK)
+	if len(c.Faults) != 2 || c.Faults[0].Kind != fault.KindFreeze || !c.Faults[0].Until.IsZero() {
+		t.Errorf("faults = %+v", c.Faults)
+	}
+
+	st := decode[Status](t, do(t, srv, "GET", "/api/v1/status", ""), http.StatusOK)
+	if st.Summary.Cameras != 3 || st.Summary.Running != 2 || st.Summary.Faulted != 1 {
+		t.Errorf("summary = %+v", st.Summary)
+	}
+	if got := st.Cameras[1]; got.State != "running" || got.Faults == nil || len(got.Faults) != 0 {
+		t.Errorf("gate-02 = %+v, want running with faults: []", got)
+	}
+	if d := decode[CameraDetail](t, do(t, srv, "GET", "/api/v1/cameras/gate-01", ""), http.StatusOK); len(d.Faults) != 2 || d.Scenario != nil {
+		t.Errorf("detail = %+v", d)
+	}
+
+	c = decode[Camera](t, do(t, srv, "DELETE", url, ""), http.StatusOK)
+	if c.State != "running" || len(c.Faults) != 0 {
+		t.Errorf("after DELETE: %+v", c)
+	}
+
+	for _, tc := range []struct {
+		name, target, contentType, body string
+		want                            int
+	}{
+		{"no fault", url, "application/json", `{}`, 400},
+		{"unknown fault", url, "application/json", `{"bogus": {}}`, 400},
+		{"unknown parameter", url, "application/json", `{"loss": {"rate": 0.1, "x": 1}}`, 400},
+		{"null parameters", url, "application/json", `{"loss": null}`, 400},
+		{"invalid parameter", url, "application/json", `{"loss": {"rate": 2}}`, 400},
+		{"negative for", url, "application/json", `{"freeze": {}, "for": "-1s"}`, 400},
+		{"not an object", url, "application/json", `[]`, 400},
+		{"empty body", url, "application/json", "", 400},
+		{"content type", url, "text/plain", `{"freeze": {}}`, 415},
+		{"unknown camera", "/api/v1/cameras/nope/fault", "application/json", `{"freeze": {}}`, 404},
+	} {
+		if r := doType(t, srv, "PUT", tc.target, tc.contentType, tc.body); r.code != tc.want {
+			t.Errorf("%s: status %d, want %d (%s)", tc.name, r.code, tc.want, r.body)
+		}
+	}
+	if r := do(t, srv, "DELETE", "/api/v1/cameras/nope/fault", ""); r.code != http.StatusNotFound {
+		t.Errorf("DELETE on unknown camera: status %d", r.code)
+	}
+	if cam, _ := mgr.Get("gate-01"); len(cam.Info().Faults) != 0 {
+		t.Errorf("rejected requests left faults: %+v", cam.Info().Faults)
+	}
+}
+
+// TestFaultScenario: cameras added with a scenario start it, report it and
+// export it; clearing does not stop it, and runtime faults are not exported.
+func TestFaultScenario(t *testing.T) {
 	srv, _, _ := newTestServer(t, "")
-	decode[Error](t, do(t, srv, "PUT", "/api/v1/cameras/gate-01/fault", `{}`), http.StatusNotImplemented)
-	decode[Error](t, do(t, srv, "DELETE", "/api/v1/cameras/gate-01/fault", ""), http.StatusNotImplemented)
+	const spec = `[{"name": "x", "faults": {"loop": true, "steps": [
+		{"after": "0s", "onvif_error": {"reason": "a\nb: c\n"}, "for": "1h"}]}}]`
+	added := decode[CameraList](t, do(t, srv, "POST", "/api/v1/cameras", spec), http.StatusCreated)
+	if c := added.Cameras[0]; c.State != StateFaulted || len(c.Faults) != 1 || c.Faults[0].Source != fault.SourceScenario {
+		t.Fatalf("added = %+v", c)
+	}
+	decode[Camera](t, do(t, srv, "PUT", "/api/v1/cameras/x/fault", `{"freeze": {}}`), http.StatusOK)
+	d := decode[CameraDetail](t, do(t, srv, "GET", "/api/v1/cameras/x", ""), http.StatusOK)
+	if d.Scenario == nil || !d.Scenario.Schedule.Loop || len(d.Scenario.Schedule.Steps) != 1 || d.Scenario.StartedAt.IsZero() {
+		t.Errorf("scenario = %+v", d.Scenario)
+	}
+	if c := decode[Camera](t, do(t, srv, "DELETE", "/api/v1/cameras/x/fault", ""), http.StatusOK); len(c.Faults) != 1 {
+		t.Errorf("after DELETE: %+v, want the scenario fault", c.Faults)
+	}
+
+	r := do(t, srv, "GET", "/api/v1/config", "")
+	cfg, err := config.Parse(r.body)
+	if err != nil {
+		t.Fatalf("exported config: %v\n%s", err, r.body)
+	}
+	sc := cfg.Cameras[len(cfg.Cameras)-1].Faults
+	if sc == nil || len(sc.Steps) != 1 || sc.Steps[0].Freeze != nil || sc.Steps[0].ONVIFError.Reason != "a\nb: c\n" {
+		t.Errorf("exported scenario = %+v\n%s", sc, r.body)
+	}
+
+	// An invalid scenario is rejected before anything is added.
+	bad := `[{"name": "y", "faults": {"steps": [{"after": "0s", "loss": {"rate": 7}}]}}]`
+	decode[Error](t, do(t, srv, "POST", "/api/v1/cameras", bad), http.StatusBadRequest)
 }
 
 func TestUnknownRoute(t *testing.T) {

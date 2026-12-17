@@ -9,9 +9,10 @@
 #     another container on the "camsim" network (TCP and UDP, Digest auth).
 #     Checks ONVIF and the snapshot with curl: GetDeviceInformation,
 #     GetCapabilities, GetStreamUri (whose URL is then probed) and
-#     /snapshot.jpg, with HTTP Digest auth. Adds and removes a camera with
-#     the CLI in the container and reads it through the API at
-#     172.30.0.10:9000 from another container.
+#     /snapshot.jpg, with HTTP Digest auth. With the CLI in the container,
+#     adds a camera, takes it offline and back (camsim fault) and removes
+#     it; reads it through the API at 172.30.0.10:9000 from another
+#     container.
 #  2. Checks the IP alias lifecycle on a real kernel: camsim removes a stale
 #     alias left in the pool at startup, adds one alias per camera and
 #     removes them all on shutdown.
@@ -177,6 +178,16 @@ expect_stream rtsp://172.30.1.5/stream1 tcp
 out=$(curl_ http://172.30.0.10:9000/api/v1/cameras/lobby)
 echo "$out" | grep -q '"ip": "172.30.1.5"' || fail "GET /api/v1/cameras/lobby: $out"
 echo "ok   API at 172.30.0.10:9000: lobby has ip 172.30.1.5"
+out=$($compose exec -T camsim camsim fault 'lob*' --offline)
+[ "$out" = lobby ] || fail "camsim fault: $out"
+if probe rtsp://172.30.1.5/stream1 tcp >/dev/null 2>&1; then
+	fail "offline camera 172.30.1.5 still answers"
+fi
+out=$($compose exec -T camsim camsim status)
+echo "$out" | grep -Eq '^lobby .* faulted .* offline refuse' || fail "status of an offline camera: $out"
+$compose exec -T camsim camsim fault lobby --clear >/dev/null
+expect_stream rtsp://172.30.1.5/stream1 tcp
+echo "ok   camsim fault: lobby offline and back"
 out=$($compose exec -T camsim camsim remove 'lob*')
 [ "$out" = lobby ] || fail "camsim remove: $out"
 if probe rtsp://172.30.1.5/stream1 tcp >/dev/null 2>&1; then

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 )
@@ -51,6 +52,8 @@ type AccessUnit struct {
 	// IDR reports whether the access unit is an IDR picture, i.e. a point at
 	// which a decoder can start.
 	IDR bool
+	// Emitted is when the [Source] sent the access unit to its subscribers.
+	Emitted time.Time
 }
 
 // Stream is a parsed and validated H.264 elementary stream held in memory.

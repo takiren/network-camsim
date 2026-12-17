@@ -1,6 +1,7 @@
 package camera
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -8,8 +9,10 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/takiren/network-camsim/internal/config"
+	"github.com/takiren/network-camsim/internal/fault"
 	"github.com/takiren/network-camsim/internal/media"
 )
 
@@ -79,6 +82,10 @@ func WithSourceOptions(opts ...media.Option) Option {
 	return func(m *Manager) { m.srcOpts = opts }
 }
 
+// WithClock sets the time source of the cameras' faults. Default is the
+// system clock.
+func WithClock(c fault.Clock) Option { return func(m *Manager) { m.clock = c } }
+
 // Manager owns the cameras: it adds and removes them, shares media sources
 // between them and attaches them to the network through a [Strategy].
 // Its methods are safe for concurrent use; Add and Remove are serialized.
@@ -87,6 +94,7 @@ type Manager struct {
 	strategy Strategy
 	log      *slog.Logger
 	srcOpts  []media.Option
+	clock    fault.Clock
 
 	opMu sync.Mutex // serializes Add, Remove and Close
 
@@ -109,6 +117,7 @@ func NewManager(sources map[string]SourceSpec, strategy Strategy, opts ...Option
 		specs:    sources,
 		strategy: strategy,
 		log:      slog.Default(),
+		clock:    systemClock{},
 		cameras:  make(map[string]*Camera),
 		running:  make(map[string]*runningSource),
 	}
@@ -118,7 +127,7 @@ func NewManager(sources map[string]SourceSpec, strategy Strategy, opts ...Option
 	return m
 }
 
-// Add starts a camera. The name must be valid (config.ValidateName) and not
+// Add starts a camera and its fault scenario. The name must be valid (config.ValidateName) and not
 // in use, and the source must be one of the manager's sources.
 func (m *Manager) Add(cfg config.ResolvedCamera) (*Camera, error) {
 	// The name becomes part of the RTSP path (and later a host name), so
@@ -144,9 +153,17 @@ func (m *Manager) Add(cfg config.ResolvedCamera) (*Camera, error) {
 	if err != nil {
 		return nil, fmt.Errorf("camera %q: %w", cfg.Name, err)
 	}
-	cam := &Camera{cfg: cfg, source: src, snapshot: m.specs[cfg.Source].Snapshot, state: StateStarting}
+	cam := &Camera{cfg: cfg, source: src, snapshot: m.specs[cfg.Source].Snapshot, state: StateStarting,
+		faults: fault.NewState(m.clock), clock: m.clock}
+	if err := cam.faults.SetScenario(cfg.Faults); err != nil {
+		m.releaseSource(cfg.Source)
+		return nil, fmt.Errorf("camera %q: faults: %w", cfg.Name, err)
+	}
+	cam.ctx, cam.cancel = context.WithCancel(context.Background())
+	cam.startFaults()
 	att, err := m.strategy.Attach(cam)
 	if err != nil {
+		cam.stopFaults()
 		m.releaseSource(cfg.Source)
 		return nil, err
 	}
@@ -155,6 +172,7 @@ func (m *Manager) Add(cfg config.ResolvedCamera) (*Camera, error) {
 	cam.att = att
 	cam.state = StateRunning
 	cam.mu.Unlock()
+	cam.wg.Go(func() { cam.watchFaults(att) })
 
 	m.mu.Lock()
 	m.cameras[cfg.Name] = cam
@@ -190,6 +208,7 @@ func (m *Manager) remove(name string) error {
 	cam.mu.RLock()
 	att := cam.att
 	cam.mu.RUnlock()
+	cam.stopFaults()
 	att.Detach()
 	m.releaseSource(cam.cfg.Source)
 	cam.setState(StateStopped)
@@ -258,7 +277,12 @@ func (m *Manager) acquireSource(key string) (*media.Source, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w %q", ErrUnknownSource, key)
 	}
-	src, err := media.NewSource(spec.Stream, spec.FPS, m.srcOpts...)
+	// A delay fault holds access units back in the subscription. One second
+	// on top leaves room for scheduling.
+	opts := append([]media.Option{
+		media.WithSubscriberBuffer(spec.FPS * int(fault.MaxDelay/time.Second+1)),
+	}, m.srcOpts...)
+	src, err := media.NewSource(spec.Stream, spec.FPS, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("source %q: %w", key, err)
 	}

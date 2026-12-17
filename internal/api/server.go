@@ -1,13 +1,14 @@
 // Package api implements the Control API of the daemon (docs/design.md,
 // chapter 12): a REST + JSON interface used by the camsim CLI to inspect,
-// add and remove cameras at run time.
+// add and remove cameras and inject faults at run time.
 //
 // Cameras added or removed through the API live only in memory (design 13).
 // To let GET /api/v1/config export the current state, the server keeps, for
 // every camera, the spec it was created from (before merging with defaults,
 // without count, with the expanded name). Addresses allocated from the pool
 // are not part of a spec and are therefore never exported: exporting them
-// would turn them into fixed addresses on the next start.
+// would turn them into fixed addresses on the next start. Faults injected at
+// run time are not exported either; only the scenarios of the specs are.
 package api
 
 import (
@@ -30,6 +31,7 @@ import (
 
 	"github.com/takiren/network-camsim/internal/camera"
 	"github.com/takiren/network-camsim/internal/config"
+	"github.com/takiren/network-camsim/internal/fault"
 )
 
 // maxBodyBytes limits the size of request bodies.
@@ -110,8 +112,8 @@ func New(o Options) *Server {
 	mux.HandleFunc("DELETE /api/v1/cameras", s.handleRemoveMatch)
 	mux.HandleFunc("GET /api/v1/cameras/{name}", s.handleGet)
 	mux.HandleFunc("DELETE /api/v1/cameras/{name}", s.handleRemove)
-	mux.HandleFunc("PUT /api/v1/cameras/{name}/fault", s.handleNotImplemented)
-	mux.HandleFunc("DELETE /api/v1/cameras/{name}/fault", s.handleNotImplemented)
+	mux.HandleFunc("PUT /api/v1/cameras/{name}/fault", s.handleInjectFault)
+	mux.HandleFunc("DELETE /api/v1/cameras/{name}/fault", s.handleClearFault)
 	mux.HandleFunc("GET /api/v1/config", s.handleConfig)
 	s.mux = mux
 	return s
@@ -179,6 +181,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		if c.State == string(camera.StateRunning) {
 			st.Summary.Running++
 		}
+		if c.State == StateFaulted {
+			st.Summary.Faulted++
+		}
 		st.Summary.Sessions += c.Clients
 	}
 	writeJSON(w, http.StatusOK, st)
@@ -189,10 +194,8 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	cam, ok := s.mgr.Get(name)
+	cam, ok := s.lookup(w, r)
 	if !ok {
-		writeError(w, http.StatusNotFound, fmt.Errorf("camera %q: %w", name, camera.ErrNotFound))
 		return
 	}
 	cfg := cam.Config()
@@ -206,6 +209,9 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 			Serial:       cfg.Device.Serial,
 			HardwareID:   cfg.Device.HardwareID,
 		},
+	}
+	if info := cam.Info(); !info.Scenario.IsEmpty() {
+		d.Scenario = &Scenario{StartedAt: info.ScenarioStart, Schedule: info.Scenario}
 	}
 	switch {
 	case s.cfg.Network.Mode == config.ModeIP:
@@ -223,24 +229,8 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 // nothing: every camera is resolved and checked first, and cameras already
 // started are removed again if a later one fails to start.
 func (s *Server) handleAdd(w http.ResponseWriter, r *http.Request) {
-	if !allowedBodyType(r.Header.Get("Content-Type")) {
-		writeError(w, http.StatusUnsupportedMediaType,
-			errors.New("Content-Type must be application/json or application/yaml"))
-		return
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	if err != nil {
-		code := http.StatusBadRequest
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			code = http.StatusRequestEntityTooLarge
-		}
-		writeError(w, code, fmt.Errorf("read body: %w", err))
-		return
-	}
 	var specs []config.CameraSpec
-	if err := yaml.UnmarshalWithOptions(body, &specs, yaml.DisallowUnknownField()); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("parse body: %w", err))
+	if !readBody(w, r, &specs) {
 		return
 	}
 	if len(specs) == 0 {
@@ -433,8 +423,72 @@ func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(data)
 }
 
-func (s *Server) handleNotImplemented(w http.ResponseWriter, _ *http.Request) {
-	writeError(w, http.StatusNotImplemented, errors.New("faults are not implemented yet"))
+// handleInjectFault adds runtime faults to a camera. The body is a
+// fault.Injection, e.g. {"loss": {"rate": 0.05}, "for": "30s"}. Each fault
+// replaces a runtime fault of the same kind; others are kept. The response
+// is the listing entry of the camera.
+func (s *Server) handleInjectFault(w http.ResponseWriter, r *http.Request) {
+	cam, ok := s.lookup(w, r)
+	if !ok {
+		return
+	}
+	var in fault.Injection
+	if !readBody(w, r, &in) {
+		return
+	}
+	if err := cam.InjectFault(in); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.log.Info("fault injected", "camera", cam.Name(), "kinds", in.Kinds(), "for", in.For.D())
+	writeJSON(w, http.StatusOK, cameraInfo(cam, requestHost(r)))
+}
+
+// handleClearFault removes the runtime faults of a camera. Faults of its
+// scenario stay in effect.
+func (s *Server) handleClearFault(w http.ResponseWriter, r *http.Request) {
+	cam, ok := s.lookup(w, r)
+	if !ok {
+		return
+	}
+	cam.ClearFaults()
+	s.log.Info("faults cleared", "camera", cam.Name())
+	writeJSON(w, http.StatusOK, cameraInfo(cam, requestHost(r)))
+}
+
+// lookup returns the camera named in the path, or answers 404.
+func (s *Server) lookup(w http.ResponseWriter, r *http.Request) (*camera.Camera, bool) {
+	name := r.PathValue("name")
+	cam, ok := s.mgr.Get(name)
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Errorf("camera %q: %w", name, camera.ErrNotFound))
+	}
+	return cam, ok
+}
+
+// readBody decodes the YAML (or JSON, a subset) body of r into v, rejecting
+// unknown fields. If that fails, it answers the request and returns false.
+func readBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	if !allowedBodyType(r.Header.Get("Content-Type")) {
+		writeError(w, http.StatusUnsupportedMediaType,
+			errors.New("Content-Type must be application/json or application/yaml"))
+		return false
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		code := http.StatusBadRequest
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			code = http.StatusRequestEntityTooLarge
+		}
+		writeError(w, code, fmt.Errorf("read body: %w", err))
+		return false
+	}
+	if err := yaml.UnmarshalWithOptions(body, v, yaml.DisallowUnknownField()); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("parse body: %w", err))
+		return false
+	}
+	return true
 }
 
 // cameras returns the listing entries of every camera.
@@ -462,6 +516,12 @@ func cameraInfo(c *camera.Camera, host string) Camera {
 		Address: addr,
 		RTSPURL: ep.RTSPURL(host),
 		Clients: info.Sessions,
+		Faults:  info.Faults,
+	}
+	if out.Faults == nil {
+		out.Faults = []fault.Active{} // [] rather than null in JSON
+	} else if info.State == camera.StateRunning {
+		out.State = StateFaulted
 	}
 	if ep.HTTPPort != 0 {
 		out.ONVIFURL = httpURL(addr, ep.HTTPPort, ep.ONVIFPath+"/device_service")

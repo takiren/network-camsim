@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+
+	"github.com/takiren/network-camsim/internal/fault"
 )
 
 // Errors reported (wrapped) by ValidateCameras. They let callers such as the
@@ -34,8 +36,9 @@ type ResolvedCamera struct {
 	Source string
 	Auth   Auth
 	Device Device
-	// Faults is the fault scenario (placeholder, see Faults).
-	Faults Faults
+	// Faults is the fault scenario started when the camera starts. The zero
+	// value is an empty scenario.
+	Faults fault.Scenario
 }
 
 // Auth is the effective authentication of a camera, shared by RTSP and ONVIF.
@@ -74,6 +77,11 @@ func (c *Config) ResolveCameras() ([]ResolvedCamera, error) {
 	default:
 		if _, ok := c.Sources[*defSrc]; !ok {
 			errs = append(errs, fmt.Errorf("defaults.source: unknown source %q", *defSrc))
+		}
+	}
+	if f := c.Defaults.Faults; f != nil {
+		if err := f.Validate(); err != nil {
+			errs = append(errs, fmt.Errorf("defaults.faults: %w", err))
 		}
 	}
 	for i, spec := range c.Cameras {
@@ -165,6 +173,13 @@ func (c *Config) resolveCamera(name string, spec CameraSpec, checkInherited bool
 
 	if s.Faults != nil {
 		cam.Faults = *s.Faults
+		// Faults inherited from defaults are checked once by Validate,
+		// like defaults.source.
+		if checkInherited || spec.Faults != nil {
+			if err := cam.Faults.Validate(); err != nil {
+				errs = append(errs, fmt.Errorf("faults: %w", err))
+			}
+		}
 	}
 
 	if spec.IP != "" {
@@ -217,8 +232,8 @@ func (c *Config) ValidateCameras(cams []ResolvedCamera) error {
 }
 
 // mergeSettings deep-merges cam over def: maps are merged field by field,
-// "auth: none" disables authentication, and faults (opaque for now) are
-// replaced as a whole.
+// "auth: none" disables authentication, and faults are replaced as a
+// whole.
 func mergeSettings(def, cam CameraSettings) CameraSettings {
 	return CameraSettings{
 		Source: pick(cam.Source, def.Source),

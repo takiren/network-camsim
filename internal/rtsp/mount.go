@@ -1,6 +1,7 @@
 package rtsp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -23,6 +24,9 @@ type mount struct {
 	// describe is the stream returned to DESCRIBE. No packet is ever written
 	// to it; each session gets its own stream at SETUP.
 	describe *gortsplib.ServerStream
+	// ctx is passed to Intercept; it is canceled when the mount is closed.
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	// Guarded by srv.mu.
 	sessions map[*session]struct{}
@@ -34,10 +38,13 @@ func newMount(s *Server, m Mount) (*mount, error) {
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	return &mount{
 		Mount:    m,
 		srv:      s,
 		describe: desc,
+		ctx:      ctx,
+		cancel:   cancel,
 		sessions: make(map[*session]struct{}),
 	}, nil
 }
@@ -69,6 +76,13 @@ func newServerStream(srv *gortsplib.Server, st *media.Stream) (*gortsplib.Server
 // authenticate returns nil when the request may proceed, otherwise the
 // response and error to return from the handler.
 func (mt *mount) authenticate(conn *gortsplib.ServerConn, req *base.Request) (*base.Response, error) {
+	if act := intercepted(conn); act != nil && act.FailAuth {
+		// VerifyCredentials also prepares the nonce of the challenge that
+		// gortsplib sends when the request has no credentials. The user
+		// must not be empty for that.
+		conn.VerifyCredentials(req, "camsim", "")
+		return &base.Response{StatusCode: base.StatusUnauthorized}, errAuth
+	}
 	if !mt.Auth.Enabled || conn.VerifyCredentials(req, mt.Auth.User, mt.Auth.Password) {
 		return nil, nil
 	}
@@ -129,6 +143,7 @@ func (mt *mount) removeSession(sess *session) {
 // close closes every session of the mount and waits for their senders to
 // stop. Later SETUPs on the mount fail.
 func (mt *mount) close() {
+	mt.cancel() // release blocked Intercept calls
 	mt.srv.mu.Lock()
 	mt.closed = true
 	sessions := mt.sessions

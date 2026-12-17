@@ -56,7 +56,7 @@ func (d *PacketDecider) Delay(dl *Delay) time.Duration {
 		return 0
 	}
 	v := dl.Base.D()
-	if j := dl.Jitter.D(); j > 0 {
+	if j := min(dl.Jitter.D(), MaxDelay); j > 0 { // Validate ensures the bound
 		v += time.Duration(d.rng.Int64N(2*int64(j)+1)) - j
 	}
 	return max(v, 0)

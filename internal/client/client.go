@@ -16,6 +16,7 @@ import (
 
 	"github.com/takiren/network-camsim/internal/api"
 	"github.com/takiren/network-camsim/internal/config"
+	"github.com/takiren/network-camsim/internal/fault"
 )
 
 // DefaultAPI is the API address used when neither --api nor CAMSIM_API is
@@ -149,6 +150,29 @@ func (c *Client) RemoveMatching(ctx context.Context, pattern string) ([]string, 
 		return nil, err
 	}
 	return r.Removed, nil
+}
+
+// InjectFault adds runtime faults to a camera and returns its new state.
+func (c *Client) InjectFault(ctx context.Context, name string, in fault.Injection) (*api.Camera, error) {
+	body, err := config.Marshal(in)
+	if err != nil {
+		return nil, fmt.Errorf("encode fault: %w", err)
+	}
+	return c.fault(ctx, http.MethodPut, name, body)
+}
+
+// ClearFault removes the runtime faults of a camera and returns its new
+// state. Faults of its scenario stay in effect.
+func (c *Client) ClearFault(ctx context.Context, name string) (*api.Camera, error) {
+	return c.fault(ctx, http.MethodDelete, name, nil)
+}
+
+func (c *Client) fault(ctx context.Context, method, name string, body []byte) (*api.Camera, error) {
+	var cam api.Camera
+	if err := c.doJSON(ctx, method, "/api/v1/cameras/"+url.PathEscape(name)+"/fault", nil, body, &cam); err != nil {
+		return nil, err
+	}
+	return &cam, nil
 }
 
 // Config returns the current state in the configuration file format (YAML).

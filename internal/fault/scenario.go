@@ -76,6 +76,9 @@ func (sc *Scenario) Validate() error {
 		if st.After < 0 || st.For < 0 {
 			errs = append(errs, wrap(errors.New("after and for must not be negative")))
 		}
+		if err := errors.Join(checkDuration("after", st.After), checkDuration("for", st.For)); err != nil {
+			errs = append(errs, wrap(err))
+		}
 		if st.IsEmpty() {
 			errs = append(errs, wrap(errors.New("no fault specified")))
 		}
@@ -114,6 +117,9 @@ func (in *Injection) Validate() error {
 	var errs []error
 	if in.For < 0 {
 		errs = append(errs, errors.New("for must not be negative"))
+	}
+	if err := checkDuration("for", in.For); err != nil {
+		errs = append(errs, err)
 	}
 	if in.IsEmpty() {
 		errs = append(errs, errors.New("no fault specified"))

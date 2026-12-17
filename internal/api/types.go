@@ -1,6 +1,10 @@
 package api
 
-import "time"
+import (
+	"time"
+
+	"github.com/takiren/network-camsim/internal/fault"
+)
 
 // Status is the body of GET /api/v1/status.
 type Status struct {
@@ -22,14 +26,22 @@ type Status struct {
 
 // Summary aggregates the cameras of a [Status].
 type Summary struct {
-	Cameras  int `json:"cameras"`
-	Running  int `json:"running"`
+	Cameras int `json:"cameras"`
+	Running int `json:"running"`
+	// Faulted is the number of running cameras with a fault in effect. They
+	// are not counted in Running.
+	Faulted  int `json:"faulted"`
 	Sessions int `json:"sessions"`
 }
 
+// StateFaulted is the state of a running camera with a fault in effect. Other
+// states are those of camera.State.
+const StateFaulted = "faulted"
+
 // Camera is one camera in a listing.
 type Camera struct {
-	Name   string `json:"name"`
+	Name string `json:"name"`
+	// State is the lifecycle state, or StateFaulted.
 	State  string `json:"state"`
 	Source string `json:"source"`
 	// Address is the host clients use to reach the camera. When the daemon
@@ -45,6 +57,8 @@ type Camera struct {
 	SnapshotURL string `json:"snapshot_url,omitempty"`
 	// Clients is the number of RTSP sessions.
 	Clients int `json:"clients"`
+	// Faults are the faults in effect, runtime and scenario combined.
+	Faults []fault.Active `json:"faults"`
 }
 
 // CameraDetail is the body of GET /api/v1/cameras/{name}: the listing entry
@@ -57,6 +71,16 @@ type CameraDetail struct {
 	IP     string `json:"ip,omitempty"`
 	Auth   Auth   `json:"auth"`
 	Device Device `json:"device"`
+	// Scenario is the fault schedule of the configuration, nil if none.
+	Scenario *Scenario `json:"scenario,omitempty"`
+}
+
+// Scenario is the fault schedule of a camera.
+type Scenario struct {
+	// StartedAt is when the scenario started; "after" counts from it.
+	StartedAt time.Time `json:"started_at"`
+	// Schedule is the scenario as configured ("faults:").
+	Schedule fault.Scenario `json:"schedule"`
 }
 
 // Auth is the effective authentication of a camera.

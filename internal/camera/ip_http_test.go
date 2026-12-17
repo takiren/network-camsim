@@ -63,7 +63,7 @@ func newIPHTTPTestManager(t *testing.T, pool string, prefixLen int) (*Manager, *
 // advertised URLs use the camera's address whatever the Host header says.
 func TestIPStrategyONVIF(t *testing.T) {
 	m, fa, rtspPort, httpPort := newIPHTTPTestManager(t, "127.0.0.1/32", 32)
-	c, err := m.Add(authCam("entrance", "a"))
+	c, err := m.Add(authCam("entrance"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestIPStrategyONVIF(t *testing.T) {
 	if r.status != http.StatusUnauthorized {
 		t.Fatalf("snapshot without credentials: status %d", r.status)
 	}
-	r = httpGet(t, http.MethodGet, base+"/snapshot.jpg", digestGET(challenge, "admin", "pw", "/snapshot.jpg"))
+	r = httpGet(t, http.MethodGet, base+"/snapshot.jpg", digestGET(challenge, "pw", "/snapshot.jpg"))
 	snap, err := os.ReadFile(snapshotFixture)
 	if err != nil {
 		t.Fatal(err)

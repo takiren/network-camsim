@@ -11,7 +11,7 @@
 - ONVIF Profile S 相当の最小 API (デバイス情報、プロファイル、ストリーム URI、スナップショット)
 - カメラごとの Digest 認証 (グローバル設定 + オーバーライド)
 - CLI でカメラを追加・削除し、状態を確認 (`camsim add --count 10` など)
-- 障害シミュレーション (オフライン、フリーズ、パケットロス、エラー応答など)
+- 障害シミュレーション (オフライン、フリーズ、パケットロス、エラー応答など。`camsim fault` と設定ファイルのシナリオ)
 
 ## 使い方 (path モード, ローカル実行)
 
@@ -69,7 +69,7 @@ ip モードは Linux でのみ動きます。macOS で `camsim serve` を直接
 
 ## CLI (Control API)
 
-`camsim serve` は Control API (REST) を起動し、`camsim` の CLI はそれを使ってカメラの状態を確認したり、カメラを追加・削除したりします。実行時に追加・削除したカメラはメモリ上にだけ保持し、デーモンを再起動すると設定ファイルの状態に戻ります。
+`camsim serve` は Control API (REST) を起動し、`camsim` の CLI はそれを使ってカメラの状態を確認したり、カメラを追加・削除したり、障害を注入したりします。実行時に追加・削除したカメラはメモリ上にだけ保持し、デーモンを再起動すると設定ファイルの状態に戻ります。
 
 ```sh
 camsim status                                   # 全体の状態とカメラ一覧 (-o json も可)
@@ -93,6 +93,49 @@ docker compose -f deploy/compose.yaml exec camsim camsim add gate --count 10
 docker compose -f deploy/compose.yaml exec camsim camsim remove 'gate-*'
 camsim --api http://172.30.0.10:9000 status    # ホスト (Linux / OrbStack) から
 ```
+
+## 障害シミュレーション
+
+`camsim fault` で、動いているカメラに障害を注入します。対象は名前かグロブで指定し、`--for` を付けるとその時間だけ続きます。
+
+```sh
+camsim fault entrance --offline --for 30s                        # 30 秒間オフライン (接続しても応答せずに切断)
+camsim fault entrance --offline=blackhole                        # 接続は受けるが応答しない
+camsim fault 'gate-*' --loss 0.05 --delay 200ms --jitter 50ms    # 5% のパケットロスと遅延
+camsim fault entrance --freeze                                   # セッションを保ったまま映像だけ止める
+camsim fault entrance --disconnect                               # 既存のセッションを一度だけ切断
+camsim fault entrance --rtsp-error DESCRIBE=503 --auth-fail      # エラー応答、認証失敗
+camsim fault entrance --clock-skew -10m                          # ONVIF の時刻をずらす
+camsim fault 'gate-*' --clear                                    # 注入した障害を解除
+camsim status                                                    # FAULT 列に現在の障害と残り時間
+```
+
+設定ファイルにシナリオを書くと、カメラの起動 (または追加) と同時に開始します。`defaults.faults` に書くと全カメラに適用され、カメラごとに `faults:` で置き換えられます。
+
+```yaml
+cameras:
+  - name: entrance
+    faults:
+      loop: true                  # 最後まで実行したら繰り返す (各 step に for が必要)
+      steps:
+        - after: 60s              # 起動からの経過時間
+          offline: {mode: refuse}
+          for: 30s
+        - after: 120s
+          onvif_error: {actions: [GetProfiles], reason: "sensor broken"}
+          loss: {rate: 0.05, burst: 3}
+          for: 60s
+```
+
+- `--clear` で解除されるのは実行時に注入した障害だけで、シナリオは動き続けます
+- API では `PUT /api/v1/cameras/{name}/fault` に step と同じ形式 (`after` を除く) を送ります。`ts_jump`、`onvif_error`、`onvif_delay`、`loss` の `burst` には CLI のフラグがないため、API かシナリオで指定してください
+
+  ```sh
+  curl -X PUT -H 'Content-Type: application/json' -d '{"onvif_delay": {"delay": "3s"}, "for": "1m"}' \
+    http://127.0.0.1:9000/api/v1/cameras/entrance/fault
+  ```
+
+種類とパラメータの一覧は [docs/design.md](docs/design.md) の 8 章を参照してください。
 
 ## License
 

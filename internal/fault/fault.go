@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -63,6 +64,26 @@ func (d *Duration) UnmarshalText(b []byte) error {
 	return nil
 }
 
+// Limits checked by Validate.
+const (
+	// MaxDelay bounds Delay.Base + Delay.Jitter. Consumers size their
+	// buffers for it.
+	MaxDelay = 30 * time.Second
+	// maxDuration bounds every other duration, so that adding a few of them
+	// to each other or to a time cannot overflow.
+	maxDuration = 100 * 365 * 24 * time.Hour
+	// maxBurst bounds Loss.Burst.
+	maxBurst = 1_000_000
+)
+
+// checkDuration reports an error when d is out of [-maxDuration, maxDuration].
+func checkDuration(name string, d Duration) error {
+	if d.D() > maxDuration || d.D() < -maxDuration {
+		return fmt.Errorf("%s: %v is out of range (at most %v)", name, d.D(), maxDuration)
+	}
+	return nil
+}
+
 // D returns d as a time.Duration.
 func (d Duration) D() time.Duration { return time.Duration(d) }
 
@@ -109,7 +130,8 @@ type Loss struct {
 }
 
 // Delay delays sending. Each packet is delayed by Base plus a uniform random
-// offset in [-Jitter, +Jitter], never below zero.
+// offset in [-Jitter, +Jitter], never below zero. Base + Jitter must not
+// exceed MaxDelay.
 type Delay struct {
 	Base   Duration `yaml:"base,omitempty" json:"base,omitempty"`
 	Jitter Duration `yaml:"jitter,omitempty" json:"jitter,omitempty"`
@@ -127,15 +149,23 @@ type TSJump struct {
 
 // RTSPError answers RTSP requests with a fixed status code.
 type RTSPError struct {
-	// Method is the RTSP method (e.g. DESCRIBE). Empty matches every method.
+	// Method is the RTSP method (e.g. DESCRIBE, in any case). Empty matches
+	// every method.
 	Method string `yaml:"method,omitempty" json:"method,omitempty"`
-	// Status is the RTSP status code to return (e.g. 503).
+	// Status is the RTSP status code to return (e.g. 503), from 300 to 599:
+	// a success status without the effect of the request makes no sense.
 	Status int `yaml:"status" json:"status"`
 }
 
 // Matches reports whether the fault applies to the RTSP method.
 func (e *RTSPError) Matches(method string) bool {
 	return e.Method == "" || strings.EqualFold(e.Method, method)
+}
+
+// rtspMethods are the methods RTSPError accepts (RFC 2326).
+var rtspMethods = []string{
+	"OPTIONS", "DESCRIBE", "SETUP", "PLAY", "PAUSE", "TEARDOWN", "GET_PARAMETER",
+	"SET_PARAMETER", "ANNOUNCE", "RECORD",
 }
 
 // ParseRTSPError parses the CLI form "METHOD=CODE" (e.g. "DESCRIBE=503").
@@ -157,10 +187,14 @@ func ParseRTSPError(s string) (*RTSPError, error) {
 }
 
 func (e *RTSPError) validate() error {
-	if e.Status < 100 || e.Status > 999 {
-		return fmt.Errorf("rtsp_error: status %d out of range", e.Status)
+	var errs []error
+	if e.Status < 300 || e.Status > 599 {
+		errs = append(errs, fmt.Errorf("rtsp_error: status %d out of range [300, 599]", e.Status))
 	}
-	return nil
+	if e.Method != "" && !slices.Contains(rtspMethods, strings.ToUpper(e.Method)) {
+		errs = append(errs, fmt.Errorf("rtsp_error: unknown method %q (want one of %s)", e.Method, strings.Join(rtspMethods, ", ")))
+	}
+	return errors.Join(errs...)
 }
 
 // AuthFail returns 401 even for valid credentials (RTSP and ONVIF).
@@ -169,7 +203,8 @@ type AuthFail struct{}
 // ONVIFError answers ONVIF requests with a SOAP Fault.
 type ONVIFError struct {
 	// Actions limits the fault to these ONVIF actions (e.g. GetProfiles).
-	// Empty matches every action.
+	// Empty matches every action. Names are not checked: a fault may also
+	// apply to actions the simulator does not implement.
 	Actions []string `yaml:"actions,omitempty" json:"actions,omitempty"`
 	// Reason is the optional fault reason text.
 	Reason string `yaml:"reason,omitempty" json:"reason,omitempty"`
@@ -181,7 +216,7 @@ func (e *ONVIFError) Matches(action string) bool { return matchAction(e.Actions,
 // ONVIFDelay delays ONVIF responses.
 type ONVIFDelay struct {
 	// Actions limits the fault to these ONVIF actions. Empty matches every
-	// action.
+	// action. Names are not checked, see ONVIFError.
 	Actions []string `yaml:"actions,omitempty" json:"actions,omitempty"`
 	Delay   Duration `yaml:"delay" json:"delay"`
 }
@@ -324,13 +359,25 @@ func (s Set) Validate() error {
 		if l.Rate < 0 || l.Rate > 1 || math.IsNaN(l.Rate) {
 			errs = append(errs, fmt.Errorf("loss: rate %v out of range [0, 1]", l.Rate))
 		}
-		if l.Burst < 0 {
-			errs = append(errs, fmt.Errorf("loss: negative burst %d", l.Burst))
+		if l.Burst < 0 || l.Burst > maxBurst {
+			errs = append(errs, fmt.Errorf("loss: burst %d out of range [0, %d]", l.Burst, maxBurst))
 		}
 	}
 	if d := s.Delay; d != nil {
 		if d.Base < 0 || d.Jitter < 0 {
 			errs = append(errs, errors.New("delay: base and jitter must not be negative"))
+		} else if d.Base.D() > MaxDelay || d.Jitter.D() > MaxDelay-d.Base.D() {
+			errs = append(errs, fmt.Errorf("delay: base + jitter must not exceed %v", MaxDelay))
+		}
+	}
+	if j := s.TSJump; j != nil {
+		if err := checkDuration("ts_jump: offset", j.Offset); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if c := s.ClockSkew; c != nil {
+		if err := checkDuration("clock_skew: offset", c.Offset); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	if e := s.RTSPError; e != nil {
@@ -338,8 +385,12 @@ func (s Set) Validate() error {
 			errs = append(errs, err)
 		}
 	}
-	if d := s.ONVIFDelay; d != nil && d.Delay < 0 {
-		errs = append(errs, errors.New("onvif_delay: delay must not be negative"))
+	if d := s.ONVIFDelay; d != nil {
+		if d.Delay < 0 {
+			errs = append(errs, errors.New("onvif_delay: delay must not be negative"))
+		} else if err := checkDuration("onvif_delay: delay", d.Delay); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }

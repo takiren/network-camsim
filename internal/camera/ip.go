@@ -207,6 +207,7 @@ func (s *IPStrategy) Attach(cam *Camera) (_ Attachment, err error) {
 		Auth:           cam.Config().Auth,
 		Source:         cam.Source(),
 		NewSessionHook: cam.NewSessionHook,
+		Intercept:      cam.InterceptRTSP,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("camera %q: %w", cam.Name(), err)
@@ -292,6 +293,8 @@ func (a *ipAttachment) Sessions() int {
 	}
 	return a.srv.Sessions(a.ep.RTSPPath)
 }
+
+func (a *ipAttachment) DropSessions() { a.srv.DropSessions(a.ep.RTSPPath) }
 
 // Detach stops the services and the RTSP server, removes the alias and
 // gives the address back (see IPStrategy.release). It also undoes a partial Attach.
