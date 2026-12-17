@@ -84,18 +84,24 @@ func printJSON(w io.Writer, v any) error {
 func printStatus(w io.Writer, st *api.Status) error {
 	uptime := time.Duration(st.UptimeSeconds * float64(time.Second))
 	fmt.Fprintf(w, "camsim %s  mode=%s  uptime=%s  api=%s\n", st.Version, st.Mode, formatUptime(uptime), st.API)
-	fmt.Fprintf(w, "cameras: %d (running %d)  sessions: %d\n\n", st.Summary.Cameras, st.Summary.Running, st.Summary.Sessions)
+	fmt.Fprintf(w, "cameras: %d (running %d, faulted %d)  sessions: %d\n\n",
+		st.Summary.Cameras, st.Summary.Running, st.Summary.Faulted, st.Summary.Sessions)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tADDRESS\tRTSP\tONVIF\tSTATE\tCLIENTS")
+	fmt.Fprintln(tw, "NAME\tADDRESS\tRTSP\tONVIF\tSTATE\tCLIENTS\tFAULT")
 	for _, c := range st.Cameras {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\n", c.Name, c.Address, c.RTSPURL, orDash(c.ONVIFURL), c.State, c.Clients)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n", c.Name, c.Address, c.RTSPURL, orDash(c.ONVIFURL), c.State, c.Clients, orDash(formatFaults(c.Faults)))
 	}
 	return tw.Flush()
 }
 
 func printCameraDetail(w io.Writer, d *api.CameraDetail) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	row := func(k, v string) { fmt.Fprintf(tw, "%s:\t%s\n", k, v) }
+	row := func(k, v string) {
+		if k != "" {
+			k += ":"
+		}
+		fmt.Fprintf(tw, "%s\t%s\n", k, v)
+	}
 	row("name", d.Name)
 	row("state", d.State)
 	row("source", d.Source)
@@ -117,6 +123,21 @@ func printCameraDetail(w io.Writer, d *api.CameraDetail) error {
 	row("firmware", d.Device.Firmware)
 	row("serial", d.Device.Serial)
 	row("hardware id", d.Device.HardwareID)
+	row("fault", orDash(formatFaults(d.Faults)))
+	if sc := d.Scenario; sc != nil {
+		loop := ""
+		if sc.Schedule.Loop {
+			loop = ", loop"
+		}
+		row("scenario", "started "+sc.StartedAt.Format(time.RFC3339)+loop)
+		for _, st := range sc.Schedule.Steps {
+			s := "after " + shortDuration(st.After.D()) + ": " + formatSet(st.Set)
+			if st.For > 0 {
+				s += " for " + shortDuration(st.For.D())
+			}
+			row("", s)
+		}
+	}
 	return tw.Flush()
 }
 

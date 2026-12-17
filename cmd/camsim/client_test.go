@@ -173,7 +173,7 @@ func TestCLIAddStatusRemove(t *testing.T) {
 
 	// Table output.
 	out = mustRun(t, "status", "--api", apiURL)
-	for _, want := range []string{"mode=path", "cameras: 8 (running 8)", "NAME", "RTSP", "ONVIF", "gate-05", "cam-02", "/onvif/gate-05/device_service"} {
+	for _, want := range []string{"mode=path", "cameras: 8 (running 8, faulted 0)", "NAME", "RTSP", "ONVIF", "gate-05", "cam-02", "/onvif/gate-05/device_service"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status output lacks %q:\n%s", want, out)
 		}
