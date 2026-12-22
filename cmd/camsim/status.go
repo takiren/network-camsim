@@ -87,9 +87,9 @@ func printStatus(w io.Writer, st *api.Status) error {
 	fmt.Fprintf(w, "cameras: %d (running %d, faulted %d)  sessions: %d\n\n",
 		st.Summary.Cameras, st.Summary.Running, st.Summary.Faulted, st.Summary.Sessions)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tADDRESS\tRTSP\tONVIF\tSTATE\tCLIENTS\tFAULT")
+	fmt.Fprintln(tw, "NAME\tADDRESS\tRTSP\tONVIF\tONVIF PORT\tSTATE\tCLIENTS\tFAULT")
 	for _, c := range st.Cameras {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n", c.Name, c.Address, c.RTSPURL, orDash(c.ONVIFURL), c.State, c.Clients, orDash(formatFaults(c.Faults)))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n", c.Name, c.Address, c.RTSPURL, orDash(c.ONVIFURL), formatPort(c.ONVIFPort), c.State, c.Clients, orDash(formatFaults(c.Faults)))
 	}
 	return tw.Flush()
 }
@@ -111,6 +111,7 @@ func printCameraDetail(w io.Writer, d *api.CameraDetail) error {
 	}
 	row("rtsp", d.RTSPURL)
 	row("onvif", orDash(d.ONVIFURL))
+	row("onvif port", formatPort(d.ONVIFPort))
 	row("snapshot", orDash(d.SnapshotURL))
 	row("clients", strconv.Itoa(d.Clients))
 	if d.Auth.Enabled {
@@ -146,6 +147,14 @@ func orDash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+// formatPort formats a port, "-" if there is none (0).
+func formatPort(p int) string {
+	if p == 0 {
+		return "-"
+	}
+	return strconv.Itoa(p)
 }
 
 // formatUptime formats d like "2h13m", "4m05s" or "12s".

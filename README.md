@@ -72,7 +72,7 @@ ip モードは Linux でのみ動きます。macOS で `camsim serve` を直接
 `camsim serve` は Control API (REST) を起動し、`camsim` の CLI はそれを使ってカメラの状態を確認したり、カメラを追加・削除したり、障害を注入したりします。実行時に追加・削除したカメラはメモリ上にだけ保持し、デーモンを再起動すると設定ファイルの状態に戻ります。
 
 ```sh
-camsim status                                   # 全体の状態とカメラ一覧 (-o json も可)
+camsim status                                   # 全体の状態とカメラ一覧 (ONVIF のポートも表示。-o json も可)
 camsim status gate-01                           # 1 台の詳細 (実際に効いている設定、URL)
 camsim add gate --count 10                      # gate-NN を 10 台。既存の gate-01..10 があれば gate-11..20
 camsim add lobby --no-auth --source default     # 1 台。--user/--password、--ip、--manufacturer/--model も指定可
