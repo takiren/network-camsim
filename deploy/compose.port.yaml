@@ -1,0 +1,43 @@
+# camsim in port mode, for Docker Desktop (docs/design.md, sections 4.3 and 14).
+#
+#   docker compose -f deploy/compose.port.yaml up -d --build
+#
+# Docker Desktop hosts cannot reach container addresses (ip mode), so the ports
+# are published instead: one ONVIF port per camera and one RTSP port for all
+# (see deploy/camsim.port.yaml), e.g.
+# http://127.0.0.1:18001/onvif/device_service and
+# rtsp://admin:admin@127.0.0.1:8554/entrance/stream1. This also works with any
+# other Docker.
+#
+# The cameras are published on the host's loopback address. To reach them from
+# other machines:
+#
+#   CAMSIM_BIND=0.0.0.0 docker compose -f deploy/compose.port.yaml up -d
+#
+# Use the CLI in the container, or on the host (the API is at its default
+# address, http://127.0.0.1:9000):
+#
+#   docker compose -f deploy/compose.port.yaml exec camsim camsim status
+name: camsim-port
+
+services:
+  camsim:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: network-camsim:dev
+    command: ["serve", "-c", "/etc/camsim/camsim.yaml"]
+    cap_drop: [ALL]        # port mode adds no addresses and uses no privileged port
+    security_opt: [no-new-privileges:true]
+    read_only: true        # camsim writes no files; add a tmpfs if it ever needs to
+    volumes:
+      # Must be readable by "other" (e.g. 0644), see deploy/compose.yaml.
+      - ./camsim.port.yaml:/etc/camsim/camsim.yaml:ro
+    ports:
+      # Same numbers inside and outside: the RTSP port because GetStreamUri
+      # returns rtsp_port, the ONVIF ports because camsim status shows them.
+      - "${CAMSIM_BIND:-127.0.0.1}:18001-18100:18001-18100"   # network.port.onvif_ports
+      - "${CAMSIM_BIND:-127.0.0.1}:8554:8554"                 # network.path.rtsp_port
+      # The Control API has no authentication and returns the camera passwords:
+      # never publish it beyond the loopback address.
+      - "127.0.0.1:9000:9000"

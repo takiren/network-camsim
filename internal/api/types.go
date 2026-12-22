@@ -45,7 +45,7 @@ type Camera struct {
 	State  string `json:"state"`
 	Source string `json:"source"`
 	// Address is the host clients use to reach the camera. When the daemon
-	// does not advertise a host (path mode without advertise_host), it is
+	// does not advertise a host (path or port mode without advertise_host), it is
 	// derived from the Host header of the API request.
 	Address string `json:"address"`
 	// RTSPURL is the stream URL (without credentials).

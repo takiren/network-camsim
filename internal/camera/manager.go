@@ -179,8 +179,15 @@ func (m *Manager) Add(cfg config.ResolvedCamera) (*Camera, error) {
 	m.order = append(m.order, cfg.Name)
 	m.mu.Unlock()
 
-	m.log.Info("camera added", "name", cfg.Name, "source", cfg.Source,
-		"rtsp", att.Endpoint().RTSPURL("<host>"), "auth", cfg.Auth.Enabled)
+	ep := att.Endpoint()
+	if ep.Host == "" {
+		ep.Host = "<host>" // depends on how clients reach the daemon
+	}
+	attrs := []any{"name", cfg.Name, "source", cfg.Source, "rtsp", ep.RTSPURL("")}
+	if ep.HTTPPort != 0 {
+		attrs = append(attrs, "onvif", ep.HTTPURL("", ep.ONVIFPath+deviceServicePath))
+	}
+	m.log.Info("camera added", append(attrs, "auth", cfg.Auth.Enabled)...)
 	return cam, nil
 }
 

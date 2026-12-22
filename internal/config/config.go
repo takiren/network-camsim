@@ -8,7 +8,8 @@
 //
 // Cameras added at run time (CLI "add", Control API) reuse the same building
 // blocks: NextNames to pick names, Config.ResolveCamera to merge one camera
-// with the defaults and Config.ValidateCameras to check the whole set.
+// with the defaults, Config.ValidateCameras to check the whole set and
+// Config.AssignONVIFPorts to pick ports (port mode).
 package config
 
 import (
@@ -66,6 +67,7 @@ type Network struct {
 	Mode string      `yaml:"mode"`
 	IP   IPNetwork   `yaml:"ip"`
 	Path PathNetwork `yaml:"path"`
+	Port PortNetwork `yaml:"port"`
 }
 
 // IPNetwork holds the settings of the "ip" mode.
@@ -78,7 +80,8 @@ type IPNetwork struct {
 	PrefixLen int `yaml:"prefix_len"`
 }
 
-// PathNetwork holds the settings of the "path" (and "port") mode.
+// PathNetwork holds the settings of the "path" mode. The "port" mode uses them
+// too, except ONVIFPort.
 type PathNetwork struct {
 	// ListenHost is the address the shared servers bind to. Default 0.0.0.0.
 	ListenHost string `yaml:"listen_host"`
@@ -87,8 +90,19 @@ type PathNetwork struct {
 	AdvertiseHost string `yaml:"advertise_host"`
 	// RTSPPort is the shared RTSP port. Default 8554.
 	RTSPPort int `yaml:"rtsp_port"`
-	// ONVIFPort is the shared ONVIF/HTTP port. Default 8080.
+	// ONVIFPort is the shared ONVIF/HTTP port (path mode only). Default 8080.
 	ONVIFPort int `yaml:"onvif_port"`
+}
+
+// defaultONVIFPorts is the default of PortNetwork.ONVIFPorts.
+const defaultONVIFPorts = "18001-18999"
+
+// PortNetwork holds the settings of the "port" mode, which also uses
+// PathNetwork.
+type PortNetwork struct {
+	// ONVIFPorts is the range ("FIRST-LAST") the ONVIF/HTTP ports of the
+	// cameras are taken from. Default 18001-18999.
+	ONVIFPorts string `yaml:"onvif_ports"`
 }
 
 // RTSP configures the RTSP servers.
@@ -150,6 +164,11 @@ type CameraSpec struct {
 	// IP is a fixed address inside the pool (ip mode only). Empty means
 	// the address is assigned automatically.
 	IP string `yaml:"ip,omitempty"`
+	// ONVIFPort is a fixed ONVIF/HTTP port inside network.port.onvif_ports
+	// (port mode only, ignored otherwise). With Count, the cameras get
+	// consecutive ports starting here. Nil means the port is assigned
+	// automatically.
+	ONVIFPort *int `yaml:"onvif_port,omitempty"`
 
 	CameraSettings `yaml:",inline"`
 }
@@ -212,6 +231,7 @@ func defaultConfig() Config {
 			Mode: ModePath,
 			IP:   IPNetwork{Interface: "eth0", Pool: "172.30.1.0/24", PrefixLen: 16},
 			Path: PathNetwork{ListenHost: "0.0.0.0", RTSPPort: 8554, ONVIFPort: 8080},
+			Port: PortNetwork{ONVIFPorts: defaultONVIFPorts},
 		},
 		RTSP:  RTSP{Port: 554, UDPRTPPort: 8000, Transports: []string{TransportTCP, TransportUDP}},
 		ONVIF: ONVIF{Port: 80, AuthTimeTolerance: 5 * time.Minute},

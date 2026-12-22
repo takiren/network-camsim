@@ -54,19 +54,6 @@ func freeTCPPort(t *testing.T) int {
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-func TestServeRejectsUnimplementedModes(t *testing.T) {
-	p := writeConfig(t, `version: 1
-network: {mode: port}
-sources: {default: {file: FIXTURE, fps: 15}}
-defaults: {source: default}
-cameras: [{name: cam}]
-`)
-	err := runServe(context.Background(), p, quietLog(), nil)
-	if err == nil || !strings.Contains(err.Error(), "not implemented yet") {
-		t.Errorf("error = %v, want not implemented", err)
-	}
-}
-
 func TestServeIPModeSetupError(t *testing.T) {
 	// The interface does not exist (and outside Linux ip mode is not
 	// supported at all), so startup fails before any camera is added.
@@ -208,6 +195,7 @@ func TestExampleConfigsAreValid(t *testing.T) {
 	for file, mode := range map[string]string{
 		"../../deploy/camsim.example.yaml": config.ModePath,
 		"../../deploy/camsim.yaml":         config.ModeIP,
+		"../../deploy/camsim.port.yaml":    config.ModePort,
 	} {
 		cfg, err := config.Load(file)
 		if err != nil {

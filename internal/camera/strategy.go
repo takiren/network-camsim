@@ -46,7 +46,7 @@ type Attachment interface {
 // Endpoint is where a camera is reached.
 type Endpoint struct {
 	// Host is the host clients use. Empty means it depends on how the
-	// client reached the daemon (path mode without advertise_host; design
+	// client reached the daemon (path and port mode without advertise_host; design
 	// 4.3): use the request's Host, see RTSPURL.
 	Host string
 	// RTSPPort is the RTSP port.
@@ -58,7 +58,7 @@ type Endpoint struct {
 	// no ONVIF services.
 	HTTPPort int
 	// ONVIFPath is the path prefix of the ONVIF services, e.g.
-	// "/onvif/entrance" (path mode) or "/onvif" (ip mode). The services are
+	// "/onvif/entrance" (path mode) or "/onvif" (ip and port mode). The services are
 	// at ONVIFPath+"/device_service" and ONVIFPath+"/media_service".
 	ONVIFPath string
 	// SnapshotPath is the path of the JPEG snapshot, e.g.

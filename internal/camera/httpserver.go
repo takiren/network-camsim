@@ -12,7 +12,8 @@ import (
 )
 
 // httpServer is a running HTTP server. It is used for the shared server of
-// path mode and can serve a single camera's handler (newHTTPHandler) as is.
+// path mode and, in ip and port mode, for a single camera's handler
+// (newHTTPHandler).
 type httpServer struct {
 	ln   net.Listener
 	srv  *http.Server

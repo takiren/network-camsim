@@ -20,12 +20,12 @@ func newAddCmd() *cobra.Command {
 	var (
 		apiFlag                  string
 		file                     string
-		count                    int
+		count, onvifPort         int
 		source, ip               string
 		user, password           string
 		noAuth                   bool
 		manufacturer, model      string
-		specFlags                = []string{"count", "source", "ip", "user", "password", "no-auth", "manufacturer", "model"}
+		specFlags                = []string{"count", "source", "ip", "onvif-port", "user", "password", "no-auth", "manufacturer", "model"}
 		errFileWithNameOrOptions = errors.New("-f cannot be combined with NAME or camera options")
 	)
 	cmd := &cobra.Command{
@@ -37,6 +37,9 @@ With --count N, cameras NAME-01..NAME-N are added; when cameras of that
 form already exist, numbering continues after the highest one (gate-11..20
 after gate-01..10). Without NAME, the prefix "cam" is used and one camera
 is added unless --count says otherwise.
+
+The name, the RTSP URL and the ONVIF device service URL of every added camera
+are printed.
 
 With -f, the cameras are read from a YAML file written like the cameras:
 section of the configuration file: either a list of camera elements or a
@@ -83,6 +86,12 @@ document with a single cameras: key. Use -f - to read standard input.`,
 					spec.Count = &one
 				}
 				spec.IP = ip
+				if flags.Changed("onvif-port") {
+					if onvifPort < 1 || onvifPort > 65535 {
+						return usagef("--onvif-port must be between 1 and 65535")
+					}
+					spec.ONVIFPort = &onvifPort
+				}
 				if noAuth && (flags.Changed("user") || flags.Changed("password")) {
 					return usagef("--no-auth cannot be combined with --user or --password")
 				}
@@ -123,7 +132,7 @@ document with a single cameras: key. Use -f - to read standard input.`,
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			for _, a := range added {
-				fmt.Fprintf(tw, "%s\t%s\n", a.Name, a.RTSPURL)
+				fmt.Fprintf(tw, "%s\t%s\t%s\n", a.Name, a.RTSPURL, orDash(a.ONVIFURL))
 			}
 			return tw.Flush()
 		},
@@ -134,6 +143,7 @@ document with a single cameras: key. Use -f - to read standard input.`,
 	f.IntVar(&count, "count", 0, "add N cameras NAME-01..NAME-N, continuing the existing numbering")
 	f.StringVar(&source, "source", "", "media source (default: defaults.source)")
 	f.StringVar(&ip, "ip", "", "fixed IP address (ip mode; not with --count > 1)")
+	f.IntVar(&onvifPort, "onvif-port", 0, "fixed ONVIF port (port mode; with --count N, the first of N consecutive ports)")
 	f.StringVar(&user, "user", "", "user for authentication (default: defaults.auth)")
 	f.StringVar(&password, "password", "", "password for authentication (default: defaults.auth)")
 	f.BoolVar(&noAuth, "no-auth", false, "disable authentication")

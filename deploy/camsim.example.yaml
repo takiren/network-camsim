@@ -22,7 +22,7 @@ api:
   listen: 127.0.0.1:9000
 
 network:
-  mode: path               # for ip mode (docker compose), see deploy/camsim.yaml
+  mode: path               # ip mode: see deploy/camsim.yaml, port mode: deploy/camsim.port.yaml
   path:
     listen_host: 0.0.0.0
     advertise_host: ""     # empty: derive the host from the request

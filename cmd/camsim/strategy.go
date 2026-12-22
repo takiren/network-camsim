@@ -24,9 +24,17 @@ func newStrategy(cfg *config.Config, cams []config.ResolvedCamera, log *slog.Log
 		return s, []any{"rtsp", opts.Address, "udp", opts.UDPRTPAddress, "onvif", opts.HTTPAddress}, nil
 	case config.ModeIP:
 		return newIPStrategy(cfg, cams, log)
+	case config.ModePort:
+		opts := camera.PortOptionsFromConfig(cfg)
+		opts.Logger = log
+		s, err := camera.NewPortStrategy(opts)
+		if err != nil {
+			return nil, nil, err
+		}
+		return s, []any{"rtsp", opts.Address, "udp", opts.UDPRTPAddress,
+			"onvif_host", opts.HTTPHost, "onvif_ports", cfg.Network.Port.ONVIFPorts}, nil
 	default:
-		return nil, nil, fmt.Errorf("network.mode %q is not implemented yet (supported: %q, %q)",
-			cfg.Network.Mode, config.ModePath, config.ModeIP)
+		return nil, nil, fmt.Errorf("unknown network.mode %q", cfg.Network.Mode) // rejected by config.Load
 	}
 }
 

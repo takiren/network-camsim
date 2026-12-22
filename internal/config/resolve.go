@@ -8,13 +8,18 @@ import (
 	"github.com/takiren/network-camsim/internal/fault"
 )
 
-// Errors reported (wrapped) by ValidateCameras. They let callers such as the
+// Errors reported (wrapped) by ValidateCameras and AssignONVIFPorts. They let callers such as the
 // Control API map conflicts to a dedicated status code.
 var (
 	// ErrDuplicateName means two cameras resolve to the same name.
 	ErrDuplicateName = errors.New("duplicate camera name")
 	// ErrDuplicateIP means two cameras have the same fixed IP (ip mode).
 	ErrDuplicateIP = errors.New("duplicate camera IP")
+	// ErrDuplicatePort means two cameras have the same ONVIF port (port mode).
+	ErrDuplicatePort = errors.New("duplicate camera ONVIF port")
+	// ErrNoFreePort means network.port.onvif_ports has fewer ports than
+	// there are cameras (port mode).
+	ErrNoFreePort = errors.New("not enough ONVIF ports")
 )
 
 // Built-in device information used when neither defaults nor the camera set
@@ -26,12 +31,17 @@ const (
 )
 
 // ResolvedCamera is one camera with defaults merged in and every field
-// decided, except the IP when it is assigned automatically.
+// decided, except the IP when it is assigned automatically and the ONVIF port
+// until AssignONVIFPorts.
 type ResolvedCamera struct {
 	Name string
 	// IP is the fixed address, or the zero netip.Addr when the address is
 	// to be assigned from the pool. Fixed IPs are ignored outside ip mode.
 	IP netip.Addr
+	// ONVIFPort is the ONVIF/HTTP port of the camera in port mode: the fixed
+	// one, or the one given by AssignONVIFPorts (0 before that). It is always
+	// 0 in other modes.
+	ONVIFPort int
 	// Source is the key of the camera's source in Config.Sources.
 	Source string
 	Auth   Auth
@@ -60,7 +70,8 @@ type Device struct {
 }
 
 // ResolveCameras expands every entry of c.Cameras (count), merges each camera
-// with c.Defaults and validates the resulting set. Cameras are returned in
+// with c.Defaults, validates the resulting set and, in port mode, assigns the
+// ONVIF ports. Cameras are returned in
 // file order. A problem with defaults.source is reported once rather than
 // once per camera inheriting it.
 func (c *Config) ResolveCameras() ([]ResolvedCamera, error) {
@@ -94,11 +105,16 @@ func (c *Config) ResolveCameras() ([]ResolvedCamera, error) {
 			errs = append(errs, fmt.Errorf("cameras[%d] (%s): ip cannot be combined with count > 1", i, spec.Name))
 			continue
 		}
+		specs, err := c.ExpandSpec(spec, names)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("cameras[%d]: %w", i, err))
+			continue
+		}
 		if spec.Source == nil && (defSrc == nil || *defSrc == "") {
 			missing += len(names)
 		}
-		for _, name := range names {
-			cam, err := c.resolveCamera(name, spec, false)
+		for _, one := range specs {
+			cam, err := c.resolveCamera(one.Name, one, false)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("cameras[%d]: %w", i, err))
 				continue
@@ -112,6 +128,9 @@ func (c *Config) ResolveCameras() ([]ResolvedCamera, error) {
 	if err := c.ValidateCameras(cams); err != nil {
 		errs = append(errs, err)
 	}
+	if err := c.AssignONVIFPorts(cams); err != nil {
+		errs = append(errs, err)
+	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
@@ -120,10 +139,11 @@ func (c *Config) ResolveCameras() ([]ResolvedCamera, error) {
 
 // ResolveCamera merges spec with c.Defaults and returns the camera named
 // name. spec.Name and spec.Count are ignored: callers expand names first
-// (ExpandNames for the configuration file, NextNames for "add"). It checks
-// everything that concerns this camera alone (name syntax, source reference,
-// credentials, fixed IP inside the pool); checks across cameras are done by
-// ValidateCameras.
+// (ExpandNames for the configuration file, NextNames for "add"), then the
+// spec (ExpandSpec). It checks everything that concerns this camera alone
+// (name syntax, source reference, credentials, fixed IP inside the pool, fixed
+// ONVIF port inside the range); checks across cameras are done by
+// ValidateCameras, and automatic ports are assigned by AssignONVIFPorts.
 func (c *Config) ResolveCamera(name string, spec CameraSpec) (ResolvedCamera, error) {
 	return c.resolveCamera(name, spec, true)
 }
@@ -200,14 +220,21 @@ func (c *Config) resolveCamera(name string, spec CameraSpec, checkInherited bool
 		}
 	}
 
+	if err := c.checkFixedPorts(spec.ONVIFPort, 1); err != nil {
+		errs = append(errs, err)
+	}
+	if c.Network.Mode == ModePort && spec.ONVIFPort != nil {
+		cam.ONVIFPort = *spec.ONVIFPort
+	}
+
 	if err := errors.Join(errs...); err != nil {
 		return ResolvedCamera{}, fmt.Errorf("camera %q: %w", name, err)
 	}
 	return cam, nil
 }
 
-// ValidateCameras checks constraints across cameras: names must be unique
-// and, in ip mode, fixed IPs must not be shared. For a run-time "add", pass
+// ValidateCameras checks constraints across cameras: names must be unique,
+// and fixed IPs (ip mode) and ONVIF ports (port mode) must not be shared. For a run-time "add", pass
 // the existing cameras together with the new ones.
 func (c *Config) ValidateCameras(cams []ResolvedCamera) error {
 	var errs []error
@@ -227,6 +254,11 @@ func (c *Config) ValidateCameras(cams []ResolvedCamera) error {
 			continue
 		}
 		ips[cam.IP] = cam.Name
+	}
+	if c.Network.Mode == ModePort {
+		if err := checkDuplicatePorts(cams); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }

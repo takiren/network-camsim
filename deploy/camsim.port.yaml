@@ -1,0 +1,67 @@
+# camsim configuration for Docker Desktop (port mode). See docs/design.md,
+# sections 4.3 and 10, and deploy/compose.port.yaml, which publishes the ports.
+#
+# Every camera has its own ONVIF port, so no camera name appears in the ONVIF
+# URL: http://<host>:<port>/onvif/device_service, with the snapshot at
+# http://<host>:<port>/snapshot.jpg. RTSP shares one port, like in path mode:
+# rtsp://<host>:8554/<name>/stream1 (returned by GetStreamUri).
+#
+# Ports are assigned from network.port.onvif_ports in ascending order, in the
+# order the cameras are listed; fixed ports are set aside first. With this file:
+#
+#   entrance   18001  http://127.0.0.1:18001/onvif/device_service
+#   gate-01    18002  http://127.0.0.1:18002/onvif/device_service
+#   gate-02    18003  http://127.0.0.1:18003/onvif/device_service
+#   gate-03    18004  http://127.0.0.1:18004/onvif/device_service
+#   back-door  18050  http://127.0.0.1:18050/onvif/device_service (no auth, clock video)
+version: 1
+
+api:
+  # 0.0.0.0 so that the published port reaches it. The API has no
+  # authentication and returns the camera passwords: compose.port.yaml publishes
+  # it on the host's loopback address only.
+  listen: 0.0.0.0:9000
+
+network:
+  mode: port
+  path:                    # shared with path mode
+    listen_host: 0.0.0.0
+    advertise_host: ""     # empty: derive the host from the request
+    rtsp_port: 8554        # publish it under the same number: GetStreamUri returns it
+  port:
+    # Up to 100 cameras. The default is 18001-18999; Docker sets up every
+    # published port one by one, so publish only what you need. Keep it equal to
+    # the range in compose.port.yaml.
+    onvif_ports: 18001-18100
+
+rtsp:
+  # RTP over UDP does not get from the container to clients on a Docker Desktop
+  # host. Without udp, clients that try it first (ffplay, VLC) get 461 and
+  # switch to TCP.
+  transports: [tcp]
+
+sources:
+  default:
+    # Generated at image build time by media/gen.sh (see deploy/Dockerfile).
+    file: /usr/share/camsim/media/sample_1080p15.h264
+    fps: 15
+  clock:
+    file: /usr/share/camsim/media/clock_1080p15.h264
+    fps: 15
+
+defaults:
+  source: default
+  auth:                    # RTSP Digest, ONVIF WS-Security / HTTP Digest, snapshot HTTP Digest
+    user: admin
+    password: admin
+
+cameras:
+  - name: entrance
+  - name: gate
+    count: 3               # gate-01 .. gate-03
+    auth:
+      password: gatepass   # user is inherited from defaults
+  - name: back-door
+    onvif_port: 18050      # fixed port (must be inside the range)
+    source: clock
+    auth: none

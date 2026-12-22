@@ -95,6 +95,7 @@ func TestParseAppliesDefaults(t *testing.T) {
 			Mode: ModePath,
 			IP:   IPNetwork{Interface: "eth0", Pool: "172.30.1.0/24", PrefixLen: 16},
 			Path: PathNetwork{ListenHost: "0.0.0.0", RTSPPort: 8554, ONVIFPort: 8080},
+			Port: PortNetwork{ONVIFPorts: "18001-18999"},
 		},
 		RTSP:  RTSP{Port: 554, UDPRTPPort: 8000, Transports: []string{"tcp", "udp"}},
 		ONVIF: ONVIF{Port: 80, AuthTimeTolerance: 5 * time.Minute},
