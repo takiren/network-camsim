@@ -2,9 +2,9 @@
 
 開発環境向けのネットワークカメラシミュレータです。仮想カメラを任意の台数だけ立ち上げ、RTSP (RTP/RTCP) と ONVIF で応答します。
 
-> ステータス: 設計段階です。設計の詳細は [docs/design.md](docs/design.md) を参照してください。
+> ステータス: `path` モードと `ip` モードが使えます。`port` モードは未実装です ([#14](https://github.com/takiren/network-camsim/issues/14))。設計の詳細は [docs/design.md](docs/design.md) を参照してください。
 
-## 特徴 (予定を含む)
+## 特徴
 
 - 1 台ごとに独立した IP を持つ仮想カメラ (docker compose のブリッジネットワーク内, ip モード)
 - RTSP で H.264 を配信 (TCP interleaved / UDP)
@@ -12,6 +12,18 @@
 - カメラごとの Digest 認証 (グローバル設定 + オーバーライド)
 - CLI でカメラを追加・削除し、状態を確認 (`camsim add --count 10` など)
 - 障害シミュレーション (オフライン、フリーズ、パケットロス、エラー応答など。`camsim fault` と設定ファイルのシナリオ)
+
+## ネットワークモード
+
+カメラの見せ方を、設定ファイルの `network.mode` で選びます (省略時は `path`)。
+
+| モード | カメラの分け方 | 用途 | 状態 |
+|---|---|---|---|
+| `path` | IP とポートを共有し、URL のパスで分ける | ローカル実行、Docker Desktop | [使い方](#使い方-path-モード-ローカル実行) |
+| `ip` | カメラごとに IP を分ける | 運用上の標準 (Linux の Docker、OrbStack) | [使い方](#使い方-ip-モード-docker-compose) |
+| `port` | RTSP はパスで、ONVIF はカメラごとのポートで分ける | パスでカメラを分ける ONVIF URL を扱えないクライアント | **未実装** ([#14](https://github.com/takiren/network-camsim/issues/14)) |
+
+`network.mode: port` を指定すると、`camsim serve` は `network.mode "port" is not implemented yet` と表示して終了します。
 
 ## 使い方 (path モード, ローカル実行)
 
