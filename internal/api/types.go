@@ -53,6 +53,9 @@ type Camera struct {
 	// ONVIFURL is the ONVIF device service URL, empty when the camera has
 	// no ONVIF services.
 	ONVIFURL string `json:"onvif_url,omitempty"`
+	// ONVIFPort is the port the ONVIF services listen on, absent when the
+	// camera has none.
+	ONVIFPort int `json:"onvif_port,omitempty"`
 	// SnapshotURL is the JPEG snapshot URL, empty when the camera has none.
 	SnapshotURL string `json:"snapshot_url,omitempty"`
 	// Clients is the number of RTSP sessions.

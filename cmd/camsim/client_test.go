@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -182,16 +183,22 @@ func TestCLIAddStatusRemove(t *testing.T) {
 
 	// Table output.
 	out = mustRun(t, "status", "--api", apiURL)
-	for _, want := range []string{"mode=path", "cameras: 8 (running 8, faulted 0)", "NAME", "RTSP", "ONVIF", "gate-05", "cam-02", "/onvif/gate-05/device_service"} {
+	for _, want := range []string{"mode=path", "cameras: 8 (running 8, faulted 0)", "NAME", "RTSP", "ONVIF", "ONVIF PORT", "gate-05", "cam-02", "/onvif/gate-05/device_service"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status output lacks %q:\n%s", want, out)
 		}
+	}
+	if re := fmt.Sprintf(`gate-04 .*/device_service +%d +running`, gate04.ONVIFPort); gate04.ONVIFPort == 0 || !regexp.MustCompile(re).MatchString(out) {
+		t.Errorf("status output lacks %q:\n%s", re, out)
 	}
 	out = mustRun(t, "status", "cam-02", "--api", apiURL)
 	for _, want := range []string{"name:", "cam-02", "auth:", "none", "X1", "/cam-02/stream1", "/onvif/cam-02/device_service", "/cam-02/snapshot.jpg"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status cam-02 output lacks %q:\n%s", want, out)
 		}
+	}
+	if re := fmt.Sprintf(`onvif port: +%d\n`, gate04.ONVIFPort); !regexp.MustCompile(re).MatchString(out) {
+		t.Errorf("status cam-02 output lacks %q:\n%s", re, out)
 	}
 	var d api.CameraDetail
 	if err := json.Unmarshal([]byte(mustRun(t, "status", "gate-03", "-o", "json", "--api", apiURL)), &d); err != nil {
@@ -440,5 +447,22 @@ func TestFormatUptime(t *testing.T) {
 		if got := formatUptime(d); got != want {
 			t.Errorf("formatUptime(%v) = %q, want %q", d, got, want)
 		}
+	}
+}
+
+func TestStatusWithoutONVIF(t *testing.T) {
+	c := api.Camera{Name: "cam-01", Address: "127.0.0.1", RTSPURL: "rtsp://127.0.0.1/cam-01/stream1", State: "running"}
+	var table, detail bytes.Buffer
+	if err := printStatus(&table, &api.Status{Cameras: []api.Camera{c}}); err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`/stream1 +- +- +running +0 +-\n`).MatchString(table.String()) {
+		t.Errorf("status output:\n%s", table.String())
+	}
+	if err := printCameraDetail(&detail, &api.CameraDetail{Camera: c}); err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`onvif: +-\nonvif port: +-\n`).MatchString(detail.String()) {
+		t.Errorf("status cam-01 output:\n%s", detail.String())
 	}
 }

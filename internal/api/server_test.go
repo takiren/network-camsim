@@ -188,6 +188,9 @@ func TestStatus(t *testing.T) {
 		!strings.HasPrefix(c.SnapshotURL, "http://cams.example:") || !strings.HasSuffix(c.SnapshotURL, "/gate-01/snapshot.jpg") {
 		t.Errorf("camera ONVIF / snapshot = %q / %q", c.ONVIFURL, c.SnapshotURL)
 	}
+	if want := fmt.Sprintf("http://cams.example:%d/", c.ONVIFPort); c.ONVIFPort == 0 || !strings.HasPrefix(c.ONVIFURL, want) {
+		t.Errorf("camera ONVIF port = %d, URL %q", c.ONVIFPort, c.ONVIFURL)
+	}
 }
 
 func TestListAdvertisedHost(t *testing.T) {
@@ -425,7 +428,7 @@ func TestIPMode(t *testing.T) {
 	for _, c := range st.Cameras {
 		ip := want[c.Name]
 		if c.Address != ip || c.RTSPURL != "rtsp://"+ip+"/stream1" ||
-			c.ONVIFURL != "http://"+ip+"/onvif/device_service" || c.SnapshotURL != "http://"+ip+"/snapshot.jpg" {
+			c.ONVIFURL != "http://"+ip+"/onvif/device_service" || c.ONVIFPort != 80 || c.SnapshotURL != "http://"+ip+"/snapshot.jpg" {
 			t.Errorf("camera = %+v, want address %s", c, ip)
 		}
 	}

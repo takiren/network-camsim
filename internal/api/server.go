@@ -535,6 +535,7 @@ func cameraInfo(c *camera.Camera, host string) Camera {
 	}
 	if ep.HTTPPort != 0 {
 		out.ONVIFURL = httpURL(addr, ep.HTTPPort, ep.ONVIFPath+"/device_service")
+		out.ONVIFPort = ep.HTTPPort
 		if ep.SnapshotPath != "" {
 			out.SnapshotURL = httpURL(addr, ep.HTTPPort, ep.SnapshotPath)
 		}
