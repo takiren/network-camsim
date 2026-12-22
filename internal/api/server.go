@@ -6,8 +6,9 @@
 // To let GET /api/v1/config export the current state, the server keeps, for
 // every camera, the spec it was created from (before merging with defaults,
 // without count, with the expanded name). Addresses allocated from the pool
-// are not part of a spec and are therefore never exported: exporting them
-// would turn them into fixed addresses on the next start. Faults injected at
+// and automatically assigned ONVIF ports are not part of a spec and are
+// therefore never exported: exporting them would turn them into fixed ones on
+// the next start. Faults injected at
 // run time are not exported either; only the scenarios of the specs are.
 package api
 
@@ -100,8 +101,12 @@ func New(o Options) *Server {
 		if err != nil {
 			continue // cannot happen for a configuration that resolved
 		}
-		for _, n := range names {
-			s.specs[n] = perCameraSpec(spec, n)
+		specs, err := s.cfg.ExpandSpec(spec, names)
+		if err != nil {
+			continue // likewise
+		}
+		for _, one := range specs {
+			s.specs[one.Name] = one
 		}
 	}
 
@@ -117,14 +122,6 @@ func New(o Options) *Server {
 	mux.HandleFunc("GET /api/v1/config", s.handleConfig)
 	s.mux = mux
 	return s
-}
-
-// perCameraSpec returns the spec of the single camera name created from spec:
-// the expanded name, no count, and the settings as written (not merged).
-func perCameraSpec(spec config.CameraSpec, name string) config.CameraSpec {
-	spec.Name = name
-	spec.Count = nil
-	return spec
 }
 
 // ServeHTTP implements http.Handler.
@@ -274,8 +271,8 @@ type plannedCamera struct {
 }
 
 // plan expands and resolves specs against the running cameras. It returns
-// the HTTP status for the error: 409 when the only problems are names or
-// addresses already in use, 400 otherwise. s.mu must be held.
+// the HTTP status for the error: 409 when the only problems are names,
+// addresses or ports already in use (or no free port left), 400 otherwise. s.mu must be held.
 func (s *Server) plan(specs []config.CameraSpec) ([]plannedCamera, int, error) {
 	running := s.mgr.List()
 	names := make([]string, 0, len(running))
@@ -305,18 +302,23 @@ func (s *Server) plan(specs []config.CameraSpec) ([]plannedCamera, int, error) {
 		default:
 			expanded, err = config.NextNames(names, spec.Name, *spec.Count)
 		}
+		var perCamera []config.CameraSpec
+		if err == nil {
+			perCamera, err = s.cfg.ExpandSpec(spec, expanded)
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("cameras[%d]: %w", i, err))
 			invalid = true
 			continue
 		}
-		for _, n := range expanded {
+		for _, one := range perCamera {
+			n := one.Name
 			if taken[n] {
 				errs = append(errs, fmt.Errorf("cameras[%d]: camera %q: %w", i, n, config.ErrDuplicateName))
 				conflict = true
 				continue
 			}
-			res, err := s.cfg.ResolveCamera(n, spec)
+			res, err := s.cfg.ResolveCamera(n, one)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("cameras[%d]: %w", i, err))
 				invalid = true
@@ -325,14 +327,22 @@ func (s *Server) plan(specs []config.CameraSpec) ([]plannedCamera, int, error) {
 			taken[n] = true
 			names = append(names, n)
 			all = append(all, res)
-			planned = append(planned, plannedCamera{spec: perCameraSpec(spec, n), resolved: res})
+			planned = append(planned, plannedCamera{spec: one, resolved: res})
 		}
 	}
 	if len(errs) == 0 {
-		// Names are unique by construction; this catches duplicate IPs.
-		if err := s.cfg.ValidateCameras(all); err != nil {
+		// Names are unique by construction; this catches duplicate IPs and
+		// ONVIF ports, then picks the ports of port mode among the free ones.
+		err := s.cfg.ValidateCameras(all)
+		if err == nil {
+			err = s.cfg.AssignONVIFPorts(all)
+		}
+		if err != nil {
 			errs = append(errs, err)
 			conflict = true
+		}
+		for i := range planned {
+			planned[i].resolved = all[len(running)+i]
 		}
 	}
 	if err := errors.Join(errs...); err != nil {

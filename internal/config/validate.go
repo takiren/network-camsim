@@ -35,9 +35,17 @@ func (c *Config) Validate() error {
 		if c.RTSP.Port == c.ONVIF.Port {
 			add("rtsp.port and onvif.port must differ, both are %d", c.RTSP.Port)
 		}
-	case ModePath, ModePort:
+	case ModePath:
 		if c.Network.Path.RTSPPort == c.Network.Path.ONVIFPort {
 			add("network.path.rtsp_port and network.path.onvif_port must differ, both are %d", c.Network.Path.RTSPPort)
+		}
+	case ModePort:
+		// The whole range is off limits, not only the ports in use, since
+		// cameras can be added at run time.
+		if r, err := ParsePortRange(c.Network.Port.ONVIFPorts); err != nil {
+			add("network.port.onvif_ports: %v", err)
+		} else if p := c.Network.Path.RTSPPort; r.Contains(p) {
+			add("network.path.rtsp_port: %d is inside network.port.onvif_ports %s: move one of them", p, r)
 		}
 	default:
 		add("network.mode: must be one of %s, %s, %s; got %q", ModeIP, ModePath, ModePort, c.Network.Mode)
@@ -135,12 +143,15 @@ func (c *Config) checkAPIPortConflict(add func(string, ...any)) {
 		pool, err := netip.ParsePrefix(c.Network.IP.Pool)
 		overlaps = apiAny || (apiErr == nil && err == nil && pool.Contains(apiAddr.Unmap()))
 		ports = []namedPort{{"rtsp.port", c.RTSP.Port}, {"onvif.port", c.ONVIF.Port}}
-	case ModePath, ModePort:
+	case ModePath, ModePort: // port mode listens on network.path.listen_host too
 		lh := c.Network.Path.ListenHost
 		lhAddr, lhErr := netip.ParseAddr(lh)
 		overlaps = apiAny || lh == "" || (lhErr == nil && lhAddr.IsUnspecified()) || host == lh ||
 			(apiErr == nil && lhErr == nil && apiAddr.Unmap() == lhAddr.Unmap())
-		ports = []namedPort{{"network.path.rtsp_port", c.Network.Path.RTSPPort}, {"network.path.onvif_port", c.Network.Path.ONVIFPort}}
+		ports = []namedPort{{"network.path.rtsp_port", c.Network.Path.RTSPPort}}
+		if c.Network.Mode == ModePath {
+			ports = append(ports, namedPort{"network.path.onvif_port", c.Network.Path.ONVIFPort})
+		}
 	}
 	if !overlaps {
 		return
@@ -149,6 +160,9 @@ func (c *Config) checkAPIPortConflict(add func(string, ...any)) {
 		if p.port == port {
 			add("api.listen: port %d conflicts with %s", port, p.field)
 		}
+	}
+	if r, ok := c.portRange(); ok && r.Contains(port) {
+		add("api.listen: port %d is inside network.port.onvif_ports %s: move one of them", port, r)
 	}
 }
 

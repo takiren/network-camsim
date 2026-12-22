@@ -16,7 +16,8 @@
 // How a camera is reached is decided by a [Strategy]. [PathStrategy] (path
 // mode) serves every camera on one RTSP server at "/<name>/stream1".
 // [IPStrategy] (ip mode) gives every camera its own address (an IP alias)
-// and its own RTSP server at "<ip>:554/stream1".
+// and its own RTSP server at "<ip>:554/stream1". [PortStrategy] (port mode)
+// serves RTSP like path mode and gives every camera its own HTTP port.
 //
 // # ONVIF and snapshots
 //
@@ -27,7 +28,8 @@
 // Strategy only decides where it listens and which paths it uses. Path mode
 // shares one HTTP server and routes "/onvif/<name>/..." and
 // "/<name>/snapshot.jpg" to the camera; ip mode serves "/onvif/..." and
-// "/snapshot.jpg" on the camera's own address. Authentication uses the
+// "/snapshot.jpg" on the camera's own address, and port mode serves the same
+// paths on the camera's own port. Authentication uses the
 // camera's resolved credentials, like RTSP.
 //
 // # Faults

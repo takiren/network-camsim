@@ -48,12 +48,19 @@ defaults:
   source: default
   auth: {user: admin, password: admin}
 %s`, apiPort, rtspPort, freeTCPPort(t), source, cameras))
+	runDaemon(t, p)
+	return fmt.Sprintf("http://127.0.0.1:%d", apiPort)
+}
 
+// runDaemon runs `camsim serve -c path` in-process until the test ends. It
+// returns when all cameras are running.
+func runDaemon(t *testing.T, path string) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- runServe(ctx, p, quietLog(), func(*camera.Manager, *camera.PathStrategy) { close(ready) })
+		done <- runServe(ctx, path, quietLog(), func(*camera.Manager, *camera.PathStrategy) { close(ready) })
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -73,7 +80,6 @@ defaults:
 	case <-time.After(10 * time.Second):
 		t.Fatal("timeout waiting for serve")
 	}
-	return fmt.Sprintf("http://127.0.0.1:%d", apiPort)
 }
 
 type result struct {
@@ -139,6 +145,9 @@ func TestCLIAddStatusRemove(t *testing.T) {
 	}
 	if !strings.Contains(out, "rtsp://127.0.0.1:") || !strings.Contains(out, "/gate-03/stream1") {
 		t.Errorf("add output lacks the RTSP URL:\n%s", out)
+	}
+	if !strings.Contains(out, "/onvif/gate-03/device_service") {
+		t.Errorf("add output lacks the ONVIF URL:\n%s", out)
 	}
 	// Without NAME, cam-NN are added one at a time.
 	mustRun(t, "add", "--no-auth", "--api", apiURL)
@@ -376,6 +385,9 @@ func TestCLIUsageErrors(t *testing.T) {
 		{"add", "Bad_Name", "--api", api},
 		{"add", "gate", "--count", "0", "--api", api},
 		{"add", "gate", "--count", "2", "--ip", "10.0.0.1", "--api", api},
+		{"add", "gate", "--onvif-port", "0", "--api", api},
+		{"add", "gate", "--onvif-port", "65536", "--api", api},
+		{"add", "--onvif-port", "18001", "-f", "x.yaml", "--api", api},
 		{"add", "gate", "--no-auth", "--user", "u", "--api", api},
 		{"add", "gate", "-f", "x.yaml", "--api", api},
 		{"add", "--source", "s", "-f", "x.yaml", "--api", api},

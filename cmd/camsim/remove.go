@@ -101,8 +101,8 @@ func newConfigCmd() *cobra.Command {
 		Short: "Print the current state (including cameras added at run time) as a configuration file",
 		Long: `Print the current state of the daemon in the configuration file format.
 Every camera is written as its own element (count is not used) with the
-settings it was created with; addresses allocated from the pool are not
-written. Save it to restart with the same cameras:
+settings it was created with; addresses and ONVIF ports that were assigned
+automatically are not written. Save it to restart with the same cameras:
 
   camsim config export > camsim.yaml`,
 		Args: usageArgs(cobra.NoArgs),

@@ -169,7 +169,7 @@ func (d *onvifDevice) Now() time.Time { return time.Now() }
 // HTTPURL returns the URL of path on the camera's HTTP server.
 //
 // When e.Host is set, the URL is http://<e.Host>:<e.HTTPPort><path>, the
-// port being left out when it is 80. Otherwise (path mode without
+// port being left out when it is 80. Otherwise (path or port mode without
 // advertise_host; design 4.3) requestHost, the HTTP Host the client used,
 // is taken as is, port included: the client demonstrably reached the
 // server there, which keeps the URL usable through port mappings.
