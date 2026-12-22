@@ -14,7 +14,7 @@
 #   gate-01    172.30.1.2   rtsp://admin:gatepass@172.30.1.2/stream1
 #   gate-02    172.30.1.3   rtsp://admin:gatepass@172.30.1.3/stream1
 #   gate-03    172.30.1.4   rtsp://admin:gatepass@172.30.1.4/stream1
-#   back-door  172.30.1.50  rtsp://172.30.1.50/stream1 (no auth)
+#   back-door  172.30.1.50  rtsp://172.30.1.50/stream1 (no auth, clock video)
 version: 1
 
 api:
@@ -45,6 +45,11 @@ sources:
     file: /usr/share/camsim/media/sample_1080p15.h264
     fps: 15
     # snapshot: defaults to sample_1080p15.jpg next to it (also generated).
+  clock:
+    # The elapsed time (00.000 to 09.933) and the frame number burned into a
+    # still image: for checking latency, dropped frames and freezes by eye.
+    file: /usr/share/camsim/media/clock_1080p15.h264
+    fps: 15
 
 defaults:
   source: default
@@ -60,4 +65,5 @@ cameras:
       password: gatepass   # user is inherited from defaults
   - name: back-door
     ip: 172.30.1.50        # fixed address (must be inside the pool)
+    source: clock
     auth: none

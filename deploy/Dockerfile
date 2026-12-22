@@ -8,14 +8,14 @@
 #
 #   ffmpeg  alpine + ffmpeg and curl (also used by deploy/e2e.sh to run
 #           ffprobe and curl)
-#   media   generates the sample video with media/gen.sh
+#   media   generates the sample and clock videos with media/gen.sh
 #   build   builds a static camsim binary (cross-compiled for TARGETPLATFORM)
-#   final   distroless/static: camsim, the sample video and a default config
+#   final   distroless/static: camsim, the videos and a default config
 
 ARG GO_VERSION=1.27
 ARG ALPINE_VERSION=3.22
 
-# The sample video does not depend on the target platform, so ffmpeg runs on
+# The videos do not depend on the target platform, so ffmpeg runs on
 # the build platform.
 FROM --platform=$BUILDPLATFORM alpine:${ALPINE_VERSION} AS ffmpeg
 RUN apk add --no-cache ffmpeg curl

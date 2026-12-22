@@ -16,12 +16,13 @@
 ## 使い方 (path モード, ローカル実行)
 
 ```sh
-media/gen.sh                                          # サンプル映像を生成 (ffmpeg + libx264 が必要)
+media/gen.sh                                          # 配信用の映像を生成 (ffmpeg + libx264 が必要)
 go run ./cmd/camsim serve -c deploy/camsim.example.yaml
 ffplay -rtsp_transport tcp rtsp://admin:admin@127.0.0.1:8554/entrance/stream1
 ```
 
-- `media/gen.sh [OUTPUT_DIR]` は `sample_1080p15.h264` と `.jpg` を書き出します (既定は `media/`)。`SIZE`、`FPS`、`DURATION` の環境変数で変更できます (例: `SIZE=1280x720 media/gen.sh`)
+- `media/gen.sh [OUTPUT_DIR]` は、テストパターンの `sample_1080p15` と、経過時刻入りの `clock_1080p15` (それぞれ `.h264` と `.jpg`) を書き出します (既定は `media/`)。詳しくは「[配信する映像](#配信する映像)」を参照してください
+- **camsim を更新したときは `media/gen.sh` を実行し直してください**。設定例が参照する映像 (`clock_1080p15.h264` など) が無いと、起動に失敗します
 - カメラは `rtsp://<host>:8554/<name>/stream1` で配信されます。TCP interleaved と UDP ユニキャストに対応し、認証は Digest です
 - ONVIF (Device / Media) は `http://<host>:8080/onvif/<name>/device_service`、スナップショットは `http://<host>:8080/<name>/snapshot.jpg` です。認証情報は RTSP と共通です (ONVIF は WS-Security UsernameToken か HTTP Digest、スナップショットは HTTP Digest)
 - ONVIF の応答に含める URL のホストは、リクエストの `Host` ヘッダから作ります。`network.path.advertise_host` を設定するとそちらを使います
@@ -33,7 +34,7 @@ ffplay -rtsp_transport tcp rtsp://admin:admin@127.0.0.1:8554/entrance/stream1
 運用上の標準です。カメラ 1 台ごとに IP を持ち、実機と同じく `rtsp://<ip>/stream1` で見えます。Linux 上の Docker か、macOS の [OrbStack](https://orbstack.dev/) が必要です (Docker Desktop ではホストからカメラの IP に届きません。path モードを使ってください)。
 
 ```sh
-docker compose -f deploy/compose.yaml up -d --build   # イメージのビルド時にサンプル映像も生成されます
+docker compose -f deploy/compose.yaml up -d --build   # イメージのビルド時に映像も生成されます (更新後も --build を付ける)
 docker compose -f deploy/compose.yaml logs camsim     # 割り当てられた IP と URL を確認
 ffplay rtsp://admin:admin@172.30.1.1/stream1          # ホスト (Linux / OrbStack) から直接
 docker compose -f deploy/compose.yaml down
@@ -66,6 +67,47 @@ docker compose -f deploy/compose.yaml down
 - `deploy/e2e.sh` は compose で起動し、別コンテナから `ffprobe` で複数のカメラを、`curl` で ONVIF とスナップショットを確認する E2E テストです (CI でも実行します)
 
 ip モードは Linux でのみ動きます。macOS で `camsim serve` を直接実行する場合は path モードを使ってください。
+
+## 配信する映像
+
+`media/gen.sh` は 2 種類のループ映像を作ります。設定例では、それぞれソース `default` と `clock` として登録してあります。
+
+| ソース | ファイル | 内容 |
+|---|---|---|
+| `default` | `sample_1080p15` | 動きのあるテストパターン |
+| `clock` | `clock_1080p15` | 静止した基準画像に、経過時刻 (`SS.mmm`) とフレーム番号 (`F nnn`) を焼き込んだもの。00.000 から始まり、10 秒でループします |
+
+`clock` は次のような確認に使えます。
+
+- **遅延**: `clock` のカメラを直接開いた `ffplay` と、確認したいアプリの画面を並べて撮影し、時刻の差を見ます (`ffplay` 自体のバッファの分は誤差になります)
+- **フレーム落ち**: フレーム番号が飛ぶ
+- **フリーズ**: 時刻が止まる (`camsim fault NAME --freeze` の確認にも)
+- **ループの継ぎ目**: 09.933 の次が 00.000 になる
+
+カメラごとに `source: clock` を指定するか、実行中に追加します。設定例では `back-door` が `clock` を使っています。
+
+```yaml
+cameras:
+  - name: lobby
+    source: clock
+```
+
+```sh
+camsim add lobby --source clock
+camsim add clock --count 10 --source clock
+```
+
+基準画像は `BASE_IMAGE` で差し替えられます (PNG や JPEG など、ffmpeg で読める画像)。縦横比を保って出力サイズに合わせ、余白は黒で埋めます。時刻は画面の下部中央に重なります。省略するとカラーバーになります。
+
+```sh
+BASE_IMAGE="$HOME/Pictures/entrance.jpg" media/gen.sh
+SIZE=1280x720 FPS=30 DURATION=30 media/gen.sh    # sample_720p30.* と clock_720p30.*
+```
+
+- `SIZE` (縦横とも偶数、128x72 以上)、`FPS` (1〜1000 の整数)、`DURATION` (99 秒以下) は両方の映像に効きます。`SIZE` か `FPS` を変えるとファイル名も変わるので、設定の `sources.*.file` と `fps` も合わせてください
+- 時刻は映像の生成時に焼き込んだ**経過時刻**で、現在時刻ではありません。同じソースを使うカメラには、すべて同じ時刻が映ります
+- 映像は起動時に読み込みます。作り直したら `camsim serve` を再起動してください
+- docker compose では、イメージに同梱した映像 (基準画像は既定のもの) を使います。自分で作った映像を使うときは、`media/gen.sh` の出力先を `camsim` サービスの `volumes` にマウントし、`sources.clock.file` をそのパスに変えてください
 
 ## CLI (Control API)
 

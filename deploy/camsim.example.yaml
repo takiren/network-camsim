@@ -1,8 +1,9 @@
 # Example camsim configuration (path mode). See docs/design.md, chapter 10.
 #
-# Generate the sample video first (requires ffmpeg with libx264):
+# Generate the videos first (requires ffmpeg with libx264), and again after an
+# update of camsim that adds a video:
 #
-#   media/gen.sh            # writes media/sample_1080p15.h264 and .jpg
+#   media/gen.sh            # writes media/{sample,clock}_1080p15.{h264,jpg}
 #
 # then run:
 #
@@ -38,6 +39,11 @@ sources:
     file: ../media/sample_1080p15.h264
     fps: 15
     # snapshot defaults to the file with a .jpg extension (written by gen.sh).
+  clock:
+    # The elapsed time (00.000 to 09.933) and the frame number burned into a
+    # still image: for checking latency, dropped frames and freezes by eye.
+    file: ../media/clock_1080p15.h264
+    fps: 15
 
 defaults:
   source: default
@@ -52,4 +58,5 @@ cameras:
     auth:
       password: gatepass   # user is inherited from defaults
   - name: back-door
+    source: clock
     auth: none             # rtsp://<host>:8554/back-door/stream1
