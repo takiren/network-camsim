@@ -399,11 +399,13 @@ camsim version
 camsim 0.1.0  mode=ip  uptime=2h13m  api=0.0.0.0:9000
 cameras: 12 (running 11, faulted 1)  sessions: 5  tx: 42.1 Mbps
 
-NAME      ADDRESS      RTSP                       ONVIF                                    STATE    CLIENTS  FAULT
-entrance  172.30.1.1   rtsp://172.30.1.1/stream1  http://172.30.1.1/onvif/device_service  running  1        -
-gate-01   172.30.1.2   rtsp://172.30.1.2/stream1  http://172.30.1.2/onvif/device_service  faulted  0        loss 5% (25s left)
+NAME      ADDRESS     RTSP                       ONVIF                                   ONVIF PORT  STATE    CLIENTS  FAULT
+entrance  172.30.1.1  rtsp://172.30.1.1/stream1  http://172.30.1.1/onvif/device_service  80          running  1        -
+gate-01   172.30.1.2  rtsp://172.30.1.2/stream1  http://172.30.1.2/onvif/device_service  80          faulted  0        loss 5% (25s left)
 ...
 ```
+
+`ONVIF PORT` は ONVIF のサービスが待ち受けるポート (ONVIF がないカメラは `-`)。URL ではポート 80 を省略するので、別の列に表示する。
 
 `status NAME` を指定すると、そのカメラの詳細 (実際に効いている設定、セッション一覧、送信統計、フォールトのスケジュール) を表示する。
 
@@ -430,6 +432,7 @@ REST + JSON。認証はない (開発用ツールなので、外部には公開�
 | GET | `/api/v1/config` | 現在の状態を設定ファイルの形式で返す |
 
 - カメラの `state` は `running` などのライフサイクルの状態。ただし、稼働中でフォールトが効いているカメラは `"faulted"` になる。`/api/v1/status` の `summary` では `running` に数えず、`faulted` に数える
+- カメラの情報には `onvif_port` (ONVIF のサービスが待ち受けるポート。ONVIF がないカメラでは省略) を含める
 - カメラの情報には `faults` (効いているフォールトの種類、パラメータ、由来、残り時間) を含める。詳細にはシナリオ (`scenario`) も含める。PUT / DELETE の応答は、そのカメラの情報
 - グロブによる `fault` の対象指定は、CLI がカメラ一覧を取得して展開する
 - `GET /api/v1/config` には設定のシナリオだけを含め、実行時に注入したフォールトは含めない

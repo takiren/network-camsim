@@ -176,7 +176,7 @@ echo "ok   /snapshot.jpg: 401 without credentials, $got with Digest"
 
 log "1c. Control API and CLI"
 out=$($compose exec -T camsim camsim status)
-echo "$out" | grep -Eq '^entrance +172\.30\.1\.1 +rtsp://172\.30\.1\.1/stream1 +http://172\.30\.1\.1/onvif/device_service +running' ||
+echo "$out" | grep -Eq '^entrance +172\.30\.1\.1 +rtsp://172\.30\.1\.1/stream1 +http://172\.30\.1\.1/onvif/device_service +80 +running' ||
 	fail "camsim status: $out"
 echo "ok   camsim status (in the container)"
 out=$($compose exec -T camsim camsim add lobby --no-auth)
