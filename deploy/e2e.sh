@@ -6,7 +6,8 @@
 # Needs Docker with compose v2 on a Linux kernel (Linux, OrbStack, ...).
 #
 #  1. Starts deploy/compose.yaml and checks several cameras with ffprobe from
-#     another container on the "camsim" network (TCP and UDP, Digest auth).
+#     another container on the "camsim" network (TCP and UDP, Digest auth),
+#     and that the clock video of back-door changes on every frame.
 #     Checks ONVIF and the snapshot with curl: GetDeviceInformation,
 #     GetCapabilities, GetStreamUri (whose URL is then probed) and
 #     /snapshot.jpg, with HTTP Digest auth. With the CLI in the container,
@@ -128,6 +129,14 @@ expect_stream rtsp://admin:gatepass@172.30.1.3/stream1 udp   # gate-02
 expect_stream rtsp://admin:gatepass@172.30.1.4/stream1 tcp   # gate-03
 expect_stream rtsp://172.30.1.50/stream1 tcp                 # back-door (fixed IP, no auth)
 expect_stream rtsp://172.30.1.50/stream1 udp
+# back-door plays the clock: only its digits move, so 20 distinct pictures in
+# 20 frames show that the time is burned in and running.
+got=$(docker run --rm --network camsim "$ffmpeg_image" \
+	ffmpeg -nostdin -v error -rtsp_transport tcp -i rtsp://172.30.1.50/stream1 \
+	-frames:v 20 -fps_mode passthrough -f framemd5 - |
+	awk -F, '!/^#/ && !seen[$NF]++ { n++ } END { print n + 0 }')
+[ "$got" = 20 ] || fail "clock video: $got distinct pictures in 20 frames"
+echo "ok   clock video (back-door): 20 distinct pictures in 20 frames"
 if out=$(probe rtsp://admin:wrong@172.30.1.2/stream1 tcp 2>&1); then
 	fail "wrong password accepted"
 fi
