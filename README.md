@@ -2,7 +2,7 @@
 
 開発環境向けのネットワークカメラシミュレータです。仮想カメラを任意の台数だけ立ち上げ、RTSP (RTP/RTCP) と ONVIF で応答します。
 
-> ステータス: `path` モードと `ip` モードが使えます。`port` モードは未実装です ([#14](https://github.com/takiren/network-camsim/issues/14))。設計の詳細は [docs/design.md](docs/design.md) を参照してください。
+> ステータス: `path`、`ip`、`port` の 3 つのネットワークモードが使えます。設計の詳細は [docs/design.md](docs/design.md) を参照してください。
 
 ## 特徴
 
@@ -17,13 +17,11 @@
 
 カメラの見せ方を、設定ファイルの `network.mode` で選びます (省略時は `path`)。
 
-| モード | カメラの分け方 | 用途 | 状態 |
+| モード | カメラの分け方 | 用途 | 使い方 |
 |---|---|---|---|
-| `path` | IP とポートを共有し、URL のパスで分ける | ローカル実行、Docker Desktop | [使い方](#使い方-path-モード-ローカル実行) |
-| `ip` | カメラごとに IP を分ける | 運用上の標準 (Linux の Docker、OrbStack) | [使い方](#使い方-ip-モード-docker-compose) |
-| `port` | RTSP はパスで、ONVIF はカメラごとのポートで分ける | パスでカメラを分ける ONVIF URL を扱えないクライアント | **未実装** ([#14](https://github.com/takiren/network-camsim/issues/14)) |
-
-`network.mode: port` を指定すると、`camsim serve` は `network.mode "port" is not implemented yet` と表示して終了します。
+| `path` | IP とポートを共有し、URL のパスで分ける | ローカル実行、Docker Desktop | [path モード](#使い方-path-モード-ローカル実行) |
+| `ip` | カメラごとに IP を分ける | 運用上の標準 (Linux の Docker、OrbStack) | [ip モード](#使い方-ip-モード-docker-compose) |
+| `port` | RTSP はパスで、ONVIF はカメラごとのポートで分ける | パスでカメラを分ける ONVIF URL を扱えないクライアント (ローカル実行、Docker Desktop) | [port モード](#使い方-port-モード) |
 
 ## 使い方 (path モード, ローカル実行)
 
@@ -43,7 +41,7 @@ ffplay -rtsp_transport tcp rtsp://admin:admin@127.0.0.1:8554/entrance/stream1
 
 ## 使い方 (ip モード, docker compose)
 
-運用上の標準です。カメラ 1 台ごとに IP を持ち、実機と同じく `rtsp://<ip>/stream1` で見えます。Linux 上の Docker か、macOS の [OrbStack](https://orbstack.dev/) が必要です (Docker Desktop ではホストからカメラの IP に届きません。path モードを使ってください)。
+運用上の標準です。カメラ 1 台ごとに IP を持ち、実機と同じく `rtsp://<ip>/stream1` で見えます。Linux 上の Docker か、macOS の [OrbStack](https://orbstack.dev/) が必要です (Docker Desktop ではホストからカメラの IP に届きません。port モードか path モードを使ってください)。
 
 ```sh
 docker compose -f deploy/compose.yaml up -d --build   # イメージのビルド時に映像も生成されます (更新後も --build を付ける)
@@ -78,7 +76,67 @@ docker compose -f deploy/compose.yaml down
 
 - `deploy/e2e.sh` は compose で起動し、別コンテナから `ffprobe` で複数のカメラを、`curl` で ONVIF とスナップショットを確認する E2E テストです (CI でも実行します)
 
-ip モードは Linux でのみ動きます。macOS で `camsim serve` を直接実行する場合は path モードを使ってください。
+ip モードは Linux でのみ動きます。macOS で `camsim serve` を直接実行する場合は path モードか port モードを使ってください。
+
+## 使い方 (port モード)
+
+カメラごとに ONVIF のポートを割り当てます。ONVIF の URL にカメラ名が入らないので、`http://<host>:<port>/onvif/device_service` の形しか受け付けないクライアントでも、ホストとポートだけでカメラを区別できます。root 権限は不要で、macOS や Docker Desktop でも動きます。
+
+| | URL |
+|---|---|
+| ONVIF (Device / Media) | `http://<host>:<カメラのポート>/onvif/device_service`、`/onvif/media_service` |
+| スナップショット | `http://<host>:<カメラのポート>/snapshot.jpg` |
+| RTSP | `rtsp://<host>:8554/<name>/stream1` (path モードと同じく、全カメラで 1 ポートを共有) |
+
+RTSP の URL は ONVIF の `GetStreamUri` が返すので、クライアントに登録するのは ONVIF の URL だけで済みます。認証は path モードと同じです。
+
+### 設定
+
+path モードの設定 ([deploy/camsim.example.yaml](deploy/camsim.example.yaml) など) の `network` を書き換えます。
+
+```yaml
+network:
+  mode: port
+  port:
+    onvif_ports: 18001-18999   # カメラに割り当てる範囲 (既定値。省略可)
+
+cameras:
+  - name: gate
+    count: 100                 # 書いた順に、空いている若い番号から自動で割り当て (18001..18100)
+  - name: lobby
+    count: 10
+    onvif_port: 18501          # 固定。count と併用すると連番 (18501..18510)
+```
+
+```sh
+go run ./cmd/camsim serve -c camsim.yaml
+camsim status                                       # ONVIF 列に各カメラの URL
+camsim add gate --count 10                          # 空いているポートを自動で割り当て
+camsim add door --count 10 --onvif-port 18601       # 18601..18610 に固定。追加したカメラの RTSP と ONVIF の URL を表示
+curl --digest -u admin:admin -o snap.jpg http://127.0.0.1:18001/snapshot.jpg
+```
+
+- 割り当ては設定だけで決まり、同じ設定なら常に同じ番号になります。固定ポートを先に確保するので、自動の割り当てと重なりません。ただし、設定のカメラを増減したり並べ替えたりすると、自動で割り当てた番号はずれます。番号を変えたくないカメラには `onvif_port` を指定してください
+- カメラを削除するとポートは空き、次に追加するカメラに使われます。`camsim config export` が書き出すのは固定ポートだけです。自動で割り当てた番号は書き出さず、次の起動時に改めて割り当てます
+- 固定ポートの重複や範囲外、範囲の不足、`network.path.rtsp_port` や `api.listen` が範囲に入っている場合は、起動時にエラーになります
+- ほかのプログラムが使っているポートに当たると、番号をずらさずに、カメラ名とポートを示してエラーになります。そのプログラムを止めるか、`onvif_port` か `onvif_ports` を変えてください
+- `listen_host`、`advertise_host`、`rtsp_port` は `network.path` のものを使います。`network.path.onvif_port` は使いません
+
+### Docker Desktop
+
+ポートを公開する compose と設定の例があります。
+
+```sh
+docker compose -f deploy/compose.port.yaml up -d --build
+docker compose -f deploy/compose.port.yaml exec camsim camsim status
+ffplay rtsp://admin:admin@127.0.0.1:8554/entrance/stream1
+docker compose -f deploy/compose.port.yaml down
+```
+
+- 設定は [deploy/camsim.port.yaml](deploy/camsim.port.yaml) です。公開するのは ONVIF の 18001-18100 (カメラ 100 台分)、RTSP の 8554、Control API の 9000 です。範囲を変えるときは、`onvif_ports` と [deploy/compose.port.yaml](deploy/compose.port.yaml) の `ports` を同じ範囲にしてください
+- RTSP のポートは、ホスト側でも同じ番号で公開してください (`GetStreamUri` が設定の `rtsp_port` を返すため)
+- 映像は TCP だけで配信します (`rtsp.transports: [tcp]`)。UDP の RTP は、コンテナからホストのクライアントに届かないためです。UDP を先に試すクライアントも、多くは自動で TCP に切り替わります
+- 既定では、ホスト自身からしか接続できません。ほかのマシンからカメラに接続するときは `CAMSIM_BIND=0.0.0.0 docker compose -f deploy/compose.port.yaml up -d` とします。Control API は認証がなくパスワードも返すので、この場合もホスト自身にだけ公開します
 
 ## 配信する映像
 
@@ -129,12 +187,13 @@ SIZE=1280x720 FPS=30 DURATION=30 media/gen.sh    # sample_720p30.* と clock_720
 camsim status                                   # 全体の状態とカメラ一覧 (-o json も可)
 camsim status gate-01                           # 1 台の詳細 (実際に効いている設定、URL)
 camsim add gate --count 10                      # gate-NN を 10 台。既存の gate-01..10 があれば gate-11..20
-camsim add lobby --no-auth --source default     # 1 台。--user/--password、--ip、--manufacturer/--model も指定可
+camsim add lobby --no-auth --source default     # 1 台。--user/--password、--ip、--onvif-port、--manufacturer/--model も指定可
 camsim add -f cameras.yaml                      # 設定ファイルの cameras: と同じ形式で書いたファイルから (- で標準入力)
 camsim remove 'gate-*' entrance                 # 名前かグロブで削除。--all で全台
 camsim config export > camsim.yaml              # 現在の状態 (実行時に追加したカメラを含む) を設定ファイルとして書き出す
 ```
 
+- `add` は、追加したカメラの名前、RTSP の URL、ONVIF の URL を表示します
 - 接続先の API は `--api` > 環境変数 `CAMSIM_API` > `http://127.0.0.1:9000` の順で決まります
 - API の listen アドレスは設定の `api.listen` です。既定値は `127.0.0.1:9000` (ローカルからのみ) です。**API には認証がなく、カメラのパスワードも返します**。信頼できないネットワークには公開しないでください
 - 終了コード: 0 = 成功、1 = エラー、2 = 引数の誤り、3 = API に接続できない
