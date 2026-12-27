@@ -84,11 +84,12 @@ func loadSnapshot(path string, required bool) ([]byte, error) {
 // uses the camera's resolved credentials, the same as RTSP. The camera's
 // faults are applied to every request.
 func newHTTPHandler(cam *Camera, ep Endpoint, o HTTPOptions) http.Handler {
-	info := cam.Source().Stream().Info()
+	info := cam.Source().Info()
 	dev := &onvifDevice{
 		cam: cam,
 		ep:  ep,
 		video: onvif.VideoInfo{
+			Encoding:    string(info.Codec),
 			Width:       info.Width,
 			Height:      info.Height,
 			FPS:         float64(cam.Source().FPS()),
@@ -100,18 +101,25 @@ func newHTTPHandler(cam *Camera, ep Endpoint, o HTTPOptions) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle(ep.ONVIFPath+deviceServicePath, oh)
 	mux.Handle(ep.ONVIFPath+mediaServicePath, oh)
-	if snap := cam.Snapshot(); snap != nil && ep.SnapshotPath != "" {
-		mux.Handle(ep.SnapshotPath, oh.Protect(snapshotHandler(snap)))
+	if cam.Snapshot() != nil && ep.SnapshotPath != "" {
+		mux.Handle(ep.SnapshotPath, oh.Protect(snapshotHandler(cam.Snapshot)))
 	}
 	return cam.offlineHTTP(mux)
 }
 
-// snapshotHandler serves a JPEG to GET and HEAD.
-func snapshotHandler(jpeg []byte) http.Handler {
+// snapshotHandler serves a JPEG to GET and HEAD, calling get on every request
+// so dynamic sources (such as image directories) always return the current
+// picture.
+func snapshotHandler(get func() []byte) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		jpeg := get()
+		if jpeg == nil {
+			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "image/jpeg")

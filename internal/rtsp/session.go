@@ -9,8 +9,8 @@ import (
 
 	"github.com/bluenviron/gortsplib/v5"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
-	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
 	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
+	"github.com/pion/rtp"
 
 	"github.com/takiren/network-camsim/internal/media"
 )
@@ -24,7 +24,7 @@ type session struct {
 	ss        *gortsplib.ServerSession
 	stream    *gortsplib.ServerStream
 	medi      *description.Media
-	enc       *rtph264.Encoder // used by the sender goroutine only
+	encode    func(media.AccessUnit) ([]*rtp.Packet, error) // used by the sender goroutine only
 	tsOffset  uint32
 	remote    net.Addr
 	transport string
@@ -137,7 +137,7 @@ func (s *session) send(ctx context.Context, sub *media.Subscription, hook Sessio
 				continue
 			}
 		}
-		pkts, err := s.enc.Encode(au.NALUs)
+		pkts, err := s.encode(au)
 		if err != nil {
 			s.mount.srv.log.Warn("rtsp: packetize", "mount", s.mount.Label, "error", err)
 			continue

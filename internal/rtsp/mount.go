@@ -10,6 +10,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/pion/rtp"
 
 	"github.com/takiren/network-camsim/internal/media"
 )
@@ -34,7 +35,7 @@ type mount struct {
 }
 
 func newMount(s *Server, m Mount) (*mount, error) {
-	desc, err := newServerStream(s.srv, m.Source.Stream())
+	desc, err := newServerStream(s.srv, m.Source)
 	if err != nil {
 		return nil, err
 	}
@@ -49,21 +50,29 @@ func newMount(s *Server, m Mount) (*mount, error) {
 	}, nil
 }
 
-// newServerStream returns an initialized stream with a single H.264 track
-// whose SDP carries sprop-parameter-sets and profile-level-id built from the
-// stream's SPS and PPS.
-func newServerStream(srv *gortsplib.Server, st *media.Stream) (*gortsplib.ServerStream, error) {
+// newServerStream returns an initialized stream with a single video track
+// matching src's codec (H.264 with sprop-parameter-sets/profile-level-id, or
+// MJPEG per RFC 2435).
+func newServerStream(srv *gortsplib.Server, src *media.Source) (*gortsplib.ServerStream, error) {
+	var forma format.Format
+	switch src.Codec() {
+	case media.CodecMJPEG:
+		forma = &format.MJPEG{}
+	default:
+		st := src.Stream()
+		forma = &format.H264{
+			PayloadTyp:        payloadType,
+			PacketizationMode: 1,
+			SPS:               st.SPS(),
+			PPS:               st.PPS(),
+		}
+	}
 	ss := &gortsplib.ServerStream{
 		Server: srv,
 		Desc: &description.Session{
 			Medias: []*description.Media{{
-				Type: description.MediaTypeVideo,
-				Formats: []format.Format{&format.H264{
-					PayloadTyp:        payloadType,
-					PacketizationMode: 1,
-					SPS:               st.SPS(),
-					PPS:               st.PPS(),
-				}},
+				Type:    description.MediaTypeVideo,
+				Formats: []format.Format{forma},
 			}},
 		},
 	}
@@ -97,27 +106,44 @@ func (mt *mount) authenticate(conn *gortsplib.ServerConn, req *base.Request) (*b
 // a client that sets up two sessions with the same ports gets both, and
 // receives the packets of both on those ports.
 func (mt *mount) addSession(ss *gortsplib.ServerSession, conn *gortsplib.ServerConn, transport string) (*session, error) {
-	stream, err := newServerStream(mt.srv.srv, mt.Source.Stream())
+	stream, err := newServerStream(mt.srv.srv, mt.Source)
 	if err != nil {
 		return nil, err
 	}
 	medi := stream.Desc.Medias[0]
-	forma, ok := medi.Formats[0].(*format.H264)
-	if !ok {
+	var encode func(media.AccessUnit) ([]*rtp.Packet, error)
+	switch forma := medi.Formats[0].(type) {
+	case *format.H264:
+		enc, err := forma.CreateEncoder() // random initial sequence number
+		if err != nil {
+			stream.Close()
+			return nil, fmt.Errorf("rtsp: create encoder: %w", err)
+		}
+		encode = func(au media.AccessUnit) ([]*rtp.Packet, error) {
+			return enc.Encode(au.NALUs)
+		}
+	case *format.MJPEG:
+		enc, err := forma.CreateEncoder() // random initial sequence number
+		if err != nil {
+			stream.Close()
+			return nil, fmt.Errorf("rtsp: create encoder: %w", err)
+		}
+		encode = func(au media.AccessUnit) ([]*rtp.Packet, error) {
+			if len(au.JPEG) == 0 {
+				return nil, errors.New("empty JPEG frame")
+			}
+			return enc.Encode(au.JPEG)
+		}
+	default:
 		stream.Close()
 		return nil, errors.New("rtsp: unexpected format")
-	}
-	enc, err := forma.CreateEncoder() // random initial sequence number
-	if err != nil {
-		stream.Close()
-		return nil, fmt.Errorf("rtsp: create encoder: %w", err)
 	}
 	sess := &session{
 		mount:     mt,
 		ss:        ss,
 		stream:    stream,
 		medi:      medi,
-		enc:       enc,
+		encode:    encode,
 		tsOffset:  rand.Uint32(), // RTP timestamp offset (not security sensitive)
 		remote:    conn.NetConn().RemoteAddr(),
 		transport: transport,

@@ -44,6 +44,14 @@ sources:
     # still image: for checking latency, dropped frames and freezes by eye.
     file: ../media/clock_1080p15.h264
     fps: 15
+  # photos:
+  #   # Serve JPEG images (.jpg / .jpeg) from a directory as an MJPEG stream
+  #   # and dynamic ONVIF snapshots. Each camera on a random source gets its
+  #   # own shuffled sequence.
+  #   dir: ../photos
+  #   interval: 5s           # default: 5s
+  #   order: random          # random (default) | sequential
+  #   fps: 1                 # default: 1 (RTSP MJPEG frame rate)
 
 defaults:
   source: default

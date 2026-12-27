@@ -35,22 +35,35 @@ var (
 	ErrInterlaced       = errors.New("interlaced stream (frame_mbs_only_flag=0); only progressive H.264 is supported")
 )
 
+// Codec identifies the video encoding of a media source.
+type Codec string
+
+const (
+	// CodecH264 is an H.264 elementary stream (RFC 6184).
+	CodecH264 Codec = "H264"
+	// CodecMJPEG is Motion JPEG (RFC 2435).
+	CodecMJPEG Codec = "JPEG"
+)
+
 // AccessUnit is one coded picture.
 //
-// NALUs holds the NAL units without start codes, in decoding order, which is
-// the form gortsplib's H.264 RTP encoder accepts. Both the outer slice and the
-// NAL unit bytes are shared between all subscribers and loop iterations and
-// must not be modified; copy before appending or editing.
+// For CodecH264, NALUs holds the NAL units without start codes, in decoding
+// order, which is the form gortsplib's H.264 RTP encoder accepts. For
+// CodecMJPEG, JPEG holds an RFC 2435-compatible JPEG frame. Both slices and
+// their bytes are shared between all subscribers and loop iterations and must
+// not be modified; copy before appending or editing.
 type AccessUnit struct {
-	// NALUs are the NAL units of the picture. IDR access units always carry
-	// SPS and PPS in front of the slice data.
+	// NALUs are the NAL units of an H.264 picture. IDR access units always
+	// carry SPS and PPS in front of the slice data.
 	NALUs [][]byte
+	// JPEG is the RFC 2435-compatible JPEG bytes of an MJPEG frame.
+	JPEG []byte
 	// PTS is the presentation timestamp in 90 kHz ticks ([ClockRate]). It
 	// keeps increasing monotonically across loop iterations. Because the
 	// stream has no B frames, PTS equals DTS.
 	PTS int64
 	// IDR reports whether the access unit is an IDR picture, i.e. a point at
-	// which a decoder can start.
+	// which a decoder can start. Always true for MJPEG.
 	IDR bool
 	// Emitted is when the [Source] sent the access unit to its subscribers.
 	Emitted time.Time
@@ -70,17 +83,19 @@ type accessUnit struct {
 	idr   bool
 }
 
-// Info describes the video in a Stream.
+// Info describes the video in a Stream or ImageDir.
 type Info struct {
-	// Width and Height are the cropped picture size in pixels.
+	// Codec is CodecH264 or CodecMJPEG.
+	Codec Codec
+	// Width and Height are the picture size in pixels.
 	Width, Height int
 	// ProfileIDC, Constraints and LevelIDC are bytes 1..3 of the SPS
-	// (profile_idc, constraint_set flags, level_idc).
+	// (profile_idc, constraint_set flags, level_idc) for H.264 streams.
 	ProfileIDC, Constraints, LevelIDC uint8
 	// GOPSize is the largest distance, in frames, between two consecutive
 	// IDR pictures, including the distance across the loop boundary.
 	GOPSize int
-	// Frames is the number of access units in one loop iteration.
+	// Frames is the number of access units (or images) in one loop iteration.
 	Frames int
 }
 
@@ -263,6 +278,7 @@ func Parse(data []byte) (*Stream, error) {
 
 	s.aus = aus
 	s.info = Info{
+		Codec:       CodecH264,
 		Width:       sps.Width(),
 		Height:      sps.Height(),
 		ProfileIDC:  s.sps[1],

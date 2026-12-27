@@ -218,6 +218,13 @@ sources:
     file: /abs/b.h264
     fps: 15
     snapshot: snap/b.jpg
+  slides:
+    dir: photos/cam1
+  slides-custom:
+    dir: /abs/photos
+    interval: 10s
+    fps: 2
+    order: sequential
 `
 	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
@@ -227,8 +234,10 @@ sources:
 		t.Fatalf("Load() error = %v", err)
 	}
 	want := map[string]Source{
-		"rel": {File: filepath.Join(dir, "media/a.h264"), FPS: 15, Snapshot: filepath.Join(dir, "media/a.jpg")},
-		"abs": {File: "/abs/b.h264", FPS: 15, Snapshot: filepath.Join(dir, "snap/b.jpg")},
+		"rel":           {File: filepath.Join(dir, "media/a.h264"), FPS: 15, Snapshot: filepath.Join(dir, "media/a.jpg")},
+		"abs":           {File: "/abs/b.h264", FPS: 15, Snapshot: filepath.Join(dir, "snap/b.jpg")},
+		"slides":        {Dir: filepath.Join(dir, "photos/cam1"), FPS: DefaultImageFPS, Interval: DefaultImageInterval, Order: OrderRandom},
+		"slides-custom": {Dir: "/abs/photos", FPS: 2, Interval: 10 * time.Second, Order: OrderSequential},
 	}
 	if !reflect.DeepEqual(cfg.Sources, want) {
 		t.Errorf("sources = %+v, want %+v", cfg.Sources, want)
@@ -292,7 +301,14 @@ func TestParseErrors(t *testing.T) {
 		{"duplicate transport", base + "rtsp: {transports: [udp, udp]}\n", []string{"rtsp.transports[1]: duplicate"}},
 		{"negative tolerance", base + "onvif: {auth_time_tolerance: -1s}\n", []string{"onvif.auth_time_tolerance"}},
 		{"bad source name", "version: 1\nsources:\n  Main: {file: a.h264, fps: 15}\n", []string{"sources:", `"Main"`}},
-		{"source without file", "version: 1\nsources:\n  s: {fps: 15}\n", []string{"sources.s.file"}},
+		{"source without file or dir", "version: 1\nsources:\n  s: {fps: 15}\n", []string{"sources.s", "either file or dir"}},
+		{"source with both file and dir", "version: 1\nsources:\n  s: {file: a.h264, dir: photos, fps: 15}\n", []string{"sources.s", "mutually exclusive"}},
+		{"source file with interval", "version: 1\nsources:\n  s: {file: a.h264, fps: 15, interval: 5s}\n", []string{"sources.s.interval", "only valid with dir"}},
+		{"source file with order", "version: 1\nsources:\n  s: {file: a.h264, fps: 15, order: random}\n", []string{"sources.s.order", "only valid with dir"}},
+		{"source dir with snapshot", "version: 1\nsources:\n  s: {dir: photos, snapshot: a.jpg}\n", []string{"sources.s.snapshot", "cannot be set with dir"}},
+		{"source dir with negative interval", "version: 1\nsources:\n  s: {dir: photos, interval: -1s}\n", []string{"sources.s.interval", "must be positive"}},
+		{"source dir with negative fps", "version: 1\nsources:\n  s: {dir: photos, fps: -1}\n", []string{"sources.s.fps", "must be positive"}},
+		{"source dir with invalid order", "version: 1\nsources:\n  s: {dir: photos, order: reverse}\n", []string{"sources.s.order", `"reverse"`}},
 		{"source without fps", "version: 1\nsources:\n  s: {file: a.h264}\n", []string{"sources.s.fps"}},
 		{"unknown default source", "version: 1\ndefaults: {source: nope}\n", []string{"defaults.source", `"nope"`}},
 		{"unknown camera source", base + "cameras:\n  - name: a\n    source: nope\n", []string{`camera "a"`, `unknown source "nope"`}},

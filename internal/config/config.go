@@ -127,16 +127,43 @@ type ONVIF struct {
 	AuthTimeTolerance time.Duration `yaml:"auth_time_tolerance"`
 }
 
-// Source is a shared H.264 media source.
+// Order values for image directory sources.
+const (
+	OrderRandom     = "random"
+	OrderSequential = "sequential"
+)
+
+// DefaultImageInterval is the default slide duration of an image directory
+// source when omitted.
+const DefaultImageInterval = 5 * time.Second
+
+// DefaultImageFPS is the default RTSP frame rate of an image directory source
+// when omitted.
+const DefaultImageFPS = 1
+
+// Source is a media source: either an H.264 Annex-B elementary stream (File)
+// or a directory of JPEG images served as MJPEG and dynamic snapshots (Dir).
+// File and Dir are mutually exclusive.
 type Source struct {
 	// File is the H.264 Annex-B elementary stream. Relative paths are
 	// resolved against the configuration file's directory by Load.
-	File string `yaml:"file"`
-	// FPS is the playback frame rate.
+	File string `yaml:"file,omitempty"`
+	// Dir is a directory of JPEG images (.jpg/.jpeg) played as an MJPEG
+	// slideshow and returned as dynamic snapshots. Relative paths are
+	// resolved against the configuration file's directory by Load.
+	Dir string `yaml:"dir,omitempty"`
+	// FPS is the playback frame rate. Required for File sources; defaults
+	// to DefaultImageFPS (1) for Dir sources when omitted.
 	FPS float64 `yaml:"fps"`
-	// Snapshot is the JPEG returned as snapshot. Default: File with its
-	// extension replaced by ".jpg".
-	Snapshot string `yaml:"snapshot"`
+	// Interval is how long each image is shown for a Dir source (e.g. "5s").
+	// Defaults to DefaultImageInterval (5s) when omitted.
+	Interval time.Duration `yaml:"interval,omitempty"`
+	// Order controls how images in Dir are picked: OrderRandom (default) or
+	// OrderSequential.
+	Order string `yaml:"order,omitempty"`
+	// Snapshot is the JPEG returned as snapshot (File sources only). Default:
+	// File with its extension replaced by ".jpg".
+	Snapshot string `yaml:"snapshot,omitempty"`
 }
 
 // CameraSettings are the per-camera settings that can be given both in
@@ -252,6 +279,7 @@ func (c *Config) resolvePaths(dir string) {
 	}
 	for name, s := range c.Sources {
 		s.File = abs(s.File)
+		s.Dir = abs(s.Dir)
 		s.Snapshot = abs(s.Snapshot)
 		c.Sources[name] = s
 	}
@@ -263,11 +291,23 @@ func DefaultSnapshotPath(file string) string {
 	return file[:len(file)-len(filepath.Ext(file))] + ".jpg"
 }
 
-// fillSourceDefaults derives omitted snapshot paths from the source file.
+// fillSourceDefaults derives omitted snapshot paths for File sources and
+// default fps/interval/order for Dir sources.
 func (c *Config) fillSourceDefaults() {
 	for name, s := range c.Sources {
-		if s.Snapshot == "" && s.File != "" {
+		if s.File != "" && s.Snapshot == "" {
 			s.Snapshot = DefaultSnapshotPath(s.File)
+		}
+		if s.Dir != "" && s.File == "" {
+			if s.FPS == 0 {
+				s.FPS = DefaultImageFPS
+			}
+			if s.Interval == 0 {
+				s.Interval = DefaultImageInterval
+			}
+			if s.Order == "" {
+				s.Order = OrderRandom
+			}
 		}
 		c.Sources[name] = s
 	}

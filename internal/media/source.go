@@ -2,6 +2,8 @@ package media
 
 import (
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,18 +50,42 @@ func WithSubscriberBuffer(n int) Option {
 	return func(s *Source) { s.bufSize = max(n, 1) }
 }
 
-// Source plays a [Stream] in an endless loop at a fixed frame rate and fans
-// each access unit out to all subscriptions. One Source can serve any number
-// of cameras; it never blocks on a slow subscriber.
+// WithSlideTicker replaces the function used to create the slide-switching
+// clock of an image directory [Source]. It is called once with the slide
+// interval.
+func WithSlideTicker(newTicker func(time.Duration) Ticker) Option {
+	return func(s *Source) { s.newSlideTicker = newTicker }
+}
+
+// WithRandSeed fixes the random seed of a random-order image directory
+// [Source], making its image sequence deterministic for tests.
+func WithRandSeed(seed uint64) Option {
+	return func(s *Source) {
+		s.randSeed = seed
+		s.hasSeed = true
+	}
+}
+
+// Source plays a [Stream] (H.264) or an [ImageDir] (MJPEG) in an endless loop
+// at a fixed frame rate and fans each access unit out to all subscriptions. One
+// Source can serve any number of cameras; it never blocks on a slow subscriber.
 //
 // On every clock tick the Source emits the next access unit with
 // PTS = n * 90000 / fps, where n counts frames since the Source started, so
 // timestamps stay continuous when the stream loops.
 type Source struct {
-	stream    *Stream
-	fps       int
-	newTicker func(time.Duration) Ticker
-	bufSize   int
+	stream         *Stream
+	imgDir         *ImageDir
+	fps            int
+	interval       time.Duration
+	order          string
+	newTicker      func(time.Duration) Ticker
+	newSlideTicker func(time.Duration) Ticker
+	bufSize        int
+	randSeed       uint64
+	hasSeed        bool
+
+	cur atomic.Pointer[imageFrame]
 
 	mu     sync.Mutex
 	subs   map[*Subscription]struct{}
@@ -95,8 +121,84 @@ func NewSource(stream *Stream, fps int, opts ...Option) (*Source, error) {
 	return s, nil
 }
 
-// Stream returns the stream the source plays.
+// NewImageSource starts playing JPEG images from dir, switching slides every
+// interval and emitting MJPEG frames at fps. order must be [OrderRandom] or
+// [OrderSequential]. Call [Source.Close] to stop it.
+func NewImageSource(dir *ImageDir, fps int, interval time.Duration, order string, opts ...Option) (*Source, error) {
+	if dir == nil {
+		return nil, errors.New("media: nil image directory")
+	}
+	if fps <= 0 {
+		return nil, errors.New("media: fps must be positive")
+	}
+	if interval <= 0 {
+		return nil, errors.New("media: interval must be positive")
+	}
+	if order != OrderRandom && order != OrderSequential {
+		return nil, fmt.Errorf("media: invalid order %q", order)
+	}
+	s := &Source{
+		imgDir:         dir,
+		fps:            fps,
+		interval:       interval,
+		order:          order,
+		newTicker:      NewTimeTicker,
+		newSlideTicker: NewTimeTicker,
+		bufSize:        DefaultSubscriberBuffer,
+		subs:           make(map[*Subscription]struct{}),
+		done:           make(chan struct{}),
+	}
+	for _, o := range opts {
+		o(s)
+	}
+	seed := s.randSeed
+	if !s.hasSeed {
+		seed = rand.Uint64()
+	}
+	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+	deck := newImageDeck(len(dir.files), order == OrderRandom, rng)
+
+	initial, err := s.loadNextFrame(deck)
+	if err != nil {
+		return nil, fmt.Errorf("media: load initial image: %w", err)
+	}
+	s.cur.Store(initial)
+
+	frameT := s.newTicker(time.Second / time.Duration(fps))
+	slideT := s.newSlideTicker(interval)
+	s.wg.Add(1)
+	go s.runImage(frameT, slideT, deck)
+	return s, nil
+}
+
+// Stream returns the H.264 stream the source plays, or nil for image directory
+// sources.
 func (s *Source) Stream() *Stream { return s.stream }
+
+// Codec returns the video codec produced by the source.
+func (s *Source) Codec() Codec {
+	if s.imgDir != nil {
+		return CodecMJPEG
+	}
+	return CodecH264
+}
+
+// Info returns a description of the video produced by the source.
+func (s *Source) Info() Info {
+	if s.imgDir != nil {
+		return s.imgDir.Info()
+	}
+	return s.stream.Info()
+}
+
+// Snapshot returns the currently active JPEG image for image directory sources,
+// or nil for H.264 stream sources. The returned slice must not be modified.
+func (s *Source) Snapshot() []byte {
+	if f := s.cur.Load(); f != nil {
+		return f.raw
+	}
+	return nil
+}
 
 // FPS returns the frame rate of the source.
 func (s *Source) FPS() int { return s.fps }
@@ -159,6 +261,64 @@ func (s *Source) run(t Ticker) {
 		n++
 		s.fanOut(au)
 	}
+}
+
+func (s *Source) runImage(frameT, slideT Ticker, deck *imageDeck) {
+	defer s.wg.Done()
+	defer frameT.Stop()
+	defer slideT.Stop()
+
+	var n int64
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-slideT.C():
+			if f, err := s.loadNextFrame(deck); err == nil {
+				s.cur.Store(f)
+			}
+		case <-frameT.C():
+			pts := n * ClockRate / int64(s.fps)
+			n++
+			if !s.hasSubscribers() {
+				continue
+			}
+			f := s.cur.Load()
+			if f == nil {
+				continue
+			}
+			jpg, err := f.rtpJPEG()
+			if err != nil {
+				continue
+			}
+			s.fanOut(AccessUnit{
+				JPEG:    jpg,
+				PTS:     pts,
+				IDR:     true,
+				Emitted: time.Now(),
+			})
+		}
+	}
+}
+
+func (s *Source) loadNextFrame(deck *imageDeck) (*imageFrame, error) {
+	var lastErr error
+	for range len(s.imgDir.files) {
+		path := s.imgDir.files[deck.next()]
+		raw, err := readJPEGFile(path)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return &imageFrame{raw: raw}, nil
+	}
+	return nil, lastErr
+}
+
+func (s *Source) hasSubscribers() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.subs) > 0
 }
 
 func (s *Source) fanOut(au AccessUnit) {
