@@ -66,6 +66,9 @@ func (h *Handler) newView(c *call) *view {
 	if video.BitrateKbps <= 0 {
 		video.BitrateKbps = 4096
 	}
+	if video.Encoding == "" {
+		video.Encoding = "H264"
+	}
 	if video.H264Profile == "" {
 		video.H264Profile = "Main"
 	}

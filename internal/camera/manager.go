@@ -24,21 +24,27 @@ var (
 	ErrClosed        = errors.New("camera manager closed")
 )
 
-// SourceSpec is a loaded media source: a parsed stream, its frame rate and
-// its JPEG snapshot.
+// SourceSpec is a loaded media source: either a parsed H.264 stream or an
+// image directory, with its frame rate, slide settings and optional static
+// JPEG snapshot.
 type SourceSpec struct {
-	Stream *media.Stream
-	FPS    int
-	// Snapshot is the JPEG served as the snapshot of the cameras on the
-	// source, or nil when the snapshot file does not exist.
+	Stream   *media.Stream
+	ImageDir *media.ImageDir
+	FPS      int
+	Interval time.Duration
+	Order    string
+	// Snapshot is the static JPEG served as the snapshot of the cameras on
+	// an H.264 stream source, or nil when the snapshot file does not exist.
 	Snapshot []byte
 }
 
 // LoadSources parses every source of the configuration. Frame rates must be
-// whole numbers (the media clock ticks at an integral rate). A missing
-// snapshot file at the default path (config.DefaultSnapshotPath) is not an
-// error (the cameras then have no snapshot); a missing file at any other
-// path, which was set explicitly, is, as is an unreadable or non-JPEG one.
+// whole numbers (the media clock ticks at an integral rate). For H.264 file
+// sources, a missing snapshot file at the default path
+// (config.DefaultSnapshotPath) is not an error (the cameras then have no
+// snapshot); a missing file at any other path, which was set explicitly, is,
+// as is an unreadable or non-JPEG one. For image directory sources, the
+// directory is scanned for JPEG images and serves dynamic snapshots.
 func LoadSources(sources map[string]config.Source) (map[string]SourceSpec, error) {
 	names := make([]string, 0, len(sources))
 	for n := range sources {
@@ -51,6 +57,28 @@ func LoadSources(sources map[string]config.Source) (map[string]SourceSpec, error
 		s := sources[n]
 		if s.FPS != math.Trunc(s.FPS) || s.FPS < 1 || s.FPS > 1000 {
 			errs = append(errs, fmt.Errorf("source %q: fps must be a whole number between 1 and 1000, got %v", n, s.FPS))
+			continue
+		}
+		if s.Dir != "" {
+			dir, err := media.LoadImageDir(s.Dir)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("source %q: %w", n, err))
+				continue
+			}
+			interval := s.Interval
+			if interval == 0 {
+				interval = config.DefaultImageInterval
+			}
+			order := s.Order
+			if order == "" {
+				order = config.OrderRandom
+			}
+			out[n] = SourceSpec{
+				ImageDir: dir,
+				FPS:      int(s.FPS),
+				Interval: interval,
+				Order:    order,
+			}
 			continue
 		}
 		st, err := media.Load(s.File)
@@ -149,14 +177,21 @@ func (m *Manager) Add(cfg config.ResolvedCamera) (*Camera, error) {
 		return nil, fmt.Errorf("camera %q: %w", cfg.Name, config.ErrDuplicateName)
 	}
 
-	src, err := m.acquireSource(cfg.Source)
+	src, own, err := m.acquireSource(cfg.Source)
 	if err != nil {
 		return nil, fmt.Errorf("camera %q: %w", cfg.Name, err)
 	}
-	cam := &Camera{cfg: cfg, source: src, snapshot: m.specs[cfg.Source].Snapshot, state: StateStarting,
+	releaseSrc := func() {
+		if own {
+			src.Close()
+		} else {
+			m.releaseSource(cfg.Source)
+		}
+	}
+	cam := &Camera{cfg: cfg, source: src, ownSource: own, snapshot: m.specs[cfg.Source].Snapshot, state: StateStarting,
 		faults: fault.NewState(m.clock), clock: m.clock}
 	if err := cam.faults.SetScenario(cfg.Faults); err != nil {
-		m.releaseSource(cfg.Source)
+		releaseSrc()
 		return nil, fmt.Errorf("camera %q: faults: %w", cfg.Name, err)
 	}
 	cam.ctx, cam.cancel = context.WithCancel(context.Background())
@@ -164,7 +199,7 @@ func (m *Manager) Add(cfg config.ResolvedCamera) (*Camera, error) {
 	att, err := m.strategy.Attach(cam)
 	if err != nil {
 		cam.stopFaults()
-		m.releaseSource(cfg.Source)
+		releaseSrc()
 		return nil, err
 	}
 
@@ -217,7 +252,11 @@ func (m *Manager) remove(name string) error {
 	cam.mu.RUnlock()
 	cam.stopFaults()
 	att.Detach()
-	m.releaseSource(cam.cfg.Source)
+	if cam.ownSource {
+		cam.source.Close()
+	} else {
+		m.releaseSource(cam.cfg.Source)
+	}
 	cam.setState(StateStopped)
 	m.log.Info("camera removed", "name", name)
 	return nil
@@ -273,29 +312,50 @@ func (m *Manager) Close() {
 }
 
 // acquireSource returns the running source for key, starting it if needed.
-func (m *Manager) acquireSource(key string) (*media.Source, error) {
+// Random-order image directory sources are created per camera (own=true) so
+// cameras sharing a directory display different random images; all other
+// sources are shared and reference-counted.
+func (m *Manager) acquireSource(key string) (*media.Source, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if rs, ok := m.running[key]; ok {
-		rs.refs++
-		return rs.src, nil
-	}
 	spec, ok := m.specs[key]
 	if !ok {
-		return nil, fmt.Errorf("%w %q", ErrUnknownSource, key)
+		return nil, false, fmt.Errorf("%w %q", ErrUnknownSource, key)
 	}
 	// A delay fault holds access units back in the subscription. One second
 	// on top leaves room for scheduling.
 	opts := append([]media.Option{
 		media.WithSubscriberBuffer(spec.FPS * int(fault.MaxDelay/time.Second+1)),
 	}, m.srcOpts...)
-	src, err := media.NewSource(spec.Stream, spec.FPS, opts...)
+
+	if spec.ImageDir != nil && spec.Order == config.OrderRandom {
+		src, err := media.NewImageSource(spec.ImageDir, spec.FPS, spec.Interval, spec.Order, opts...)
+		if err != nil {
+			return nil, false, fmt.Errorf("source %q: %w", key, err)
+		}
+		m.log.Debug("random image source started", "source", key)
+		return src, true, nil
+	}
+
+	if rs, ok := m.running[key]; ok {
+		rs.refs++
+		return rs.src, false, nil
+	}
+	var (
+		src *media.Source
+		err error
+	)
+	if spec.ImageDir != nil {
+		src, err = media.NewImageSource(spec.ImageDir, spec.FPS, spec.Interval, spec.Order, opts...)
+	} else {
+		src, err = media.NewSource(spec.Stream, spec.FPS, opts...)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("source %q: %w", key, err)
+		return nil, false, fmt.Errorf("source %q: %w", key, err)
 	}
 	m.running[key] = &runningSource{src: src, refs: 1}
 	m.log.Debug("source started", "source", key)
-	return src, nil
+	return src, false, nil
 }
 
 // releaseSource drops a reference and stops the source when unused.

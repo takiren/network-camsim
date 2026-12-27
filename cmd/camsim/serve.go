@@ -61,7 +61,7 @@ func runServe(ctx context.Context, cfgPath string, log *slog.Logger, ready func(
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
-		if sources[name].Snapshot == nil {
+		if sources[name].ImageDir == nil && sources[name].Snapshot == nil {
 			log.Warn("snapshot file not found; cameras on this source have no snapshot",
 				"source", name, "snapshot", cfg.Sources[name].Snapshot)
 		}

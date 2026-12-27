@@ -83,8 +83,28 @@ func (c *Config) Validate() error {
 		if err := ValidateName(name); err != nil {
 			add("sources: %v", err)
 		}
-		if s.File == "" {
-			add("sources.%s.file: must not be empty", name)
+		switch {
+		case s.File == "" && s.Dir == "":
+			add("sources.%s: must set either file or dir", name)
+		case s.File != "" && s.Dir != "":
+			add("sources.%s: file and dir are mutually exclusive", name)
+		case s.File != "":
+			if s.Interval != 0 {
+				add("sources.%s.interval: only valid with dir", name)
+			}
+			if s.Order != "" {
+				add("sources.%s.order: only valid with dir", name)
+			}
+		case s.Dir != "":
+			if s.Snapshot != "" {
+				add("sources.%s.snapshot: cannot be set with dir", name)
+			}
+			if s.Interval <= 0 {
+				add("sources.%s.interval: must be positive, got %s", name, s.Interval)
+			}
+			if s.Order != OrderRandom && s.Order != OrderSequential {
+				add("sources.%s.order: must be %s or %s, got %q", name, OrderRandom, OrderSequential, s.Order)
+			}
 		}
 		if s.FPS <= 0 {
 			add("sources.%s.fps: must be positive, got %v", name, s.FPS)

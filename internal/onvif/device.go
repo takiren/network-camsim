@@ -72,10 +72,12 @@ type DeviceInfo struct {
 	IPv4PrefixLength int
 }
 
-// VideoInfo describes the H.264 stream of the camera.
+// VideoInfo describes the video stream of the camera.
 type VideoInfo struct {
-	Width  int
-	Height int
+	// Encoding is "H264" or "JPEG". Empty means "H264".
+	Encoding string
+	Width    int
+	Height   int
 	// FPS is the frame rate of the source. It is reported as is in
 	// VideoSource/Framerate and rounded in FrameRateLimit.
 	FPS float64

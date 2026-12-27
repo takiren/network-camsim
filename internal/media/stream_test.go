@@ -66,6 +66,7 @@ func TestLoadFixture(t *testing.T) {
 	s := loadFixture(t)
 
 	want := Info{
+		Codec: CodecH264,
 		Width: 160, Height: 120,
 		ProfileIDC: 77, Constraints: s.SPS()[2], LevelIDC: 10,
 		GOPSize: 15, Frames: 30,

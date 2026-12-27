@@ -179,6 +179,29 @@ SIZE=1280x720 FPS=30 DURATION=30 media/gen.sh    # sample_720p30.* と clock_720
 - 映像は起動時に読み込みます。作り直したら `camsim serve` を再起動してください
 - docker compose では、イメージに同梱した映像 (基準画像は既定のもの) を使います。自分で作った映像を使うときは、`media/gen.sh` の出力先を `camsim` サービスの `volumes` にマウントし、`sources.clock.file` をそのパスに変えてください
 
+## 画像ディレクトリソース (MJPEG / 動的スナップショット)
+
+ダミー動画の代わりに、指定したディレクトリ内の JPEG 画像 (`.jpg` / `.jpeg`) を一定間隔で切り替えながら配信できます。ONVIF のスナップショット (`GetSnapshotUri`) にはその時点で表示中の元 JPEG がそのまま返り、RTSP ストリームは同じ画像を MJPEG over RTP (RFC 2435) で配信します (実行時の `ffmpeg` は不要です)。
+
+```yaml
+sources:
+  photos:
+    dir: ./photos          # JPEG 画像が入ったディレクトリ (相対パスは設定ファイル基準)
+    interval: 5s           # 画像の切り替え間隔 (既定: 5s)
+    order: random          # random (既定、ランダムスライドショー) | sequential (ファイル名自然順)
+    fps: 1                 # RTSP (MJPEG) の配信フレームレート (既定: 1)
+
+cameras:
+  - name: shop
+    count: 3
+    source: photos
+```
+
+- `order: random` のときは、同じ `dir` ソースを使う複数カメラそれぞれが独立したシャッフル順で切り替わるため、カメラごとに異なる画像が表示されます (1 周するまで同じ画像は重複しません)
+- `order: sequential` のときは、同じソースを使うカメラがファイル名の自然順 (`img1.jpg`, `img2.jpg`, ..., `img10.jpg`) で同期して切り替わります
+- 画像は切り替え時に 1 枚ずつ読み込むため、数百枚の画像があっても起動が速くメモリ消費を抑えられます
+- PNG などの非 JPEG ファイルや隠しファイルは無視されます。RTSP (MJPEG) の配信時のみ、RFC 2435 の制約 (Baseline YUV420、幅・高さが 8 の倍数かつ最大 2040×2040) に収まるよう自動で正規化します (ONVIF スナップショットは元画像をそのまま返します)
+
 ## CLI (Control API)
 
 `camsim serve` は Control API (REST) を起動し、`camsim` の CLI はそれを使ってカメラの状態を確認したり、カメラを追加・削除したり、障害を注入したりします。実行時に追加・削除したカメラはメモリ上にだけ保持し、デーモンを再起動すると設定ファイルの状態に戻ります。

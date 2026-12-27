@@ -66,9 +66,10 @@ const (
 
 // Camera is one virtual camera. Its methods are safe for concurrent use.
 type Camera struct {
-	cfg      config.ResolvedCamera
-	source   *media.Source
-	snapshot []byte
+	cfg       config.ResolvedCamera
+	source    *media.Source
+	ownSource bool // true when source belongs solely to this camera
+	snapshot  []byte
 
 	faults *fault.State
 	clock  fault.Clock
@@ -91,8 +92,16 @@ func (c *Camera) Config() config.ResolvedCamera { return c.cfg }
 func (c *Camera) Source() *media.Source { return c.source }
 
 // Snapshot returns the JPEG snapshot of the camera, or nil when it has none.
+// For image directory sources this returns the currently active slide.
 // The returned slice must not be modified.
-func (c *Camera) Snapshot() []byte { return c.snapshot }
+func (c *Camera) Snapshot() []byte {
+	if c.source != nil {
+		if snap := c.source.Snapshot(); snap != nil {
+			return snap
+		}
+	}
+	return c.snapshot
+}
 
 // State returns the current lifecycle state.
 func (c *Camera) State() State {
